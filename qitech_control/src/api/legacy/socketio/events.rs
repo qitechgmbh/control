@@ -39,6 +39,7 @@ pub struct EthercatSetupDone {
     pub devices: Vec<legacy::EtherCATDeviceMetadata>,
 }
 
+<<<<<<< HEAD
 // --- ethercat interface discovery event ---
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum EthercatInterfaceDiscoveryEvent {
@@ -46,6 +47,8 @@ pub enum EthercatInterfaceDiscoveryEvent {
     Done(String),
 }
 
+=======
+>>>>>>> 1a0a3cd (handle Frame skips (#1798))
 // --- ethercat frames lost event ---
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EthercatFramesLostEvent {

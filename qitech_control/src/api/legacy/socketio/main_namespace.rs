@@ -8,7 +8,10 @@ use socketioxide::extract::SocketRef;
 use crate::api::legacy;
 use crate::api::legacy::socketio::events::EthercatDevicesEvent;
 use crate::api::legacy::socketio::events::EthercatFramesLostEvent;
+<<<<<<< HEAD
 use crate::api::legacy::socketio::events::EthercatInterfaceDiscoveryEvent;
+=======
+>>>>>>> 1a0a3cd (handle Frame skips (#1798))
 use crate::api::legacy::socketio::events::EthercatSetupDone;
 use crate::api::legacy::socketio::events::MachineObj;
 use crate::api::legacy::socketio::events::MachinesEvent;

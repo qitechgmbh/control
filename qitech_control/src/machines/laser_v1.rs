@@ -19,6 +19,12 @@ use qitech_framework::machine::Measurement;
 use qitech_framework::machine::ModbusDevice;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::machine_build;
+<<<<<<< HEAD
+=======
+use qitech_framework::modbus::ModbusDevice;
+use qitech_framework::modbus::devices::qitech_laser::LaserDevice;
+use qitech_framework::modbus::devices::qitech_laser::LaserError;
+>>>>>>> 1a0a3cd (handle Frame skips (#1798))
 use qitech_lib::units::Length;
 use qitech_lib::units::length::millimeter;
 
