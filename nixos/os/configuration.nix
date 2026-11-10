@@ -29,6 +29,7 @@ in
     "panic=10" # Auto-reboot 10 seconds after kernel panic
     "oops=panic" # Treat kernel oops as panic for auto-recovery
     "usbcore.autosuspend=-1" # Possibly fixes dre disconnect issue?
+<<<<<<< HEAD
 
     # Realtime core isolation (CPU 3 = EtherCAT loop + IO thread + NIC IRQ, CPUs 0-2 = housekeeping)
     # Userspace is kept off CPU 3 via cgroup cpusets (see systemd.slices below) instead of isolcpus,
@@ -37,6 +38,8 @@ in
     "rcu_nocbs=3" # Move RCU (Read-Copy Update) callback processing away from CPU 3.
     "irqaffinity=0-2" # Default affinity for device IRQs; the server moves the EtherCAT NIC IRQ to CPU 3 itself.
     "isolcpus=managed_irq,3" # Only steers kernel-managed (per-queue) IRQs off CPU 3; does NOT remove CPU 3 from the scheduler.
+=======
+>>>>>>> cce1b5f (Frame skip (#1804))
   ];
 
   # Housekeeping cpusets: all userspace except the realtime server (rt.slice, see modules/qitech.nix)
