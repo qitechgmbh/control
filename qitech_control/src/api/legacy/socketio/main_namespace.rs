@@ -9,9 +9,13 @@ use crate::api::legacy;
 use crate::api::legacy::socketio::events::EthercatDevicesEvent;
 use crate::api::legacy::socketio::events::EthercatFramesLostEvent;
 <<<<<<< HEAD
+<<<<<<< HEAD
 use crate::api::legacy::socketio::events::EthercatInterfaceDiscoveryEvent;
 =======
 >>>>>>> 1a0a3cd (handle Frame skips (#1798))
+=======
+use crate::api::legacy::socketio::events::EthercatInterfaceDiscoveryEvent;
+>>>>>>> d548674 (feat: add Ethercat interface discovery events and update handling (#1806))
 use crate::api::legacy::socketio::events::EthercatSetupDone;
 use crate::api::legacy::socketio::events::MachineObj;
 use crate::api::legacy::socketio::events::MachinesEvent;

@@ -40,6 +40,9 @@ pub struct EthercatSetupDone {
 }
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> d548674 (feat: add Ethercat interface discovery events and update handling (#1806))
 // --- ethercat interface discovery event ---
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum EthercatInterfaceDiscoveryEvent {
@@ -47,8 +50,11 @@ pub enum EthercatInterfaceDiscoveryEvent {
     Done(String),
 }
 
+<<<<<<< HEAD
 =======
 >>>>>>> 1a0a3cd (handle Frame skips (#1798))
+=======
+>>>>>>> d548674 (feat: add Ethercat interface discovery events and update handling (#1806))
 // --- ethercat frames lost event ---
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EthercatFramesLostEvent {
