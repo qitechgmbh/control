@@ -1,13 +1,13 @@
-import { Page } from "@/components/Page";
+import { Page } from "@/components/layout/Page";
 import {
-  AutoSyncedBigGraph,
-  SyncedFloatingControlPanel,
+  BigGraph,
+  GraphHistoryProvider,
+  GraphControlPanel,
   useGraphSync,
   type GraphConfig,
 } from "@/components/graph";
 
 import React from "react";
-import { GraphHistoryProvider } from "@/components/graph/history/GraphHistoryContext";
 import { useAquapath } from "./useAquapath";
 import { TimeSeries } from "@/lib/timeseries";
 import { AquapathVariant } from "./variants";
@@ -90,7 +90,7 @@ export function AquapathGraphPage({ variant }: { variant: AquapathVariant }) {
             id={"aquapath_energy"}
           />
         </div>
-        <SyncedFloatingControlPanel controlProps={syncHook.controlProps} />
+        <GraphControlPanel syncHook={syncHook} />
       </GraphHistoryProvider>
     </Page>
   );
@@ -162,7 +162,7 @@ export function FlowGraph({
   };
 
   return (
-    <AutoSyncedBigGraph
+    <BigGraph
       syncHook={syncHook}
       newData={{
         newData: flow,
@@ -234,7 +234,7 @@ export function TemperatureGraph({
     : [];
 
   return (
-    <AutoSyncedBigGraph
+    <BigGraph
       syncHook={syncHook}
       newData={combinedData}
       unit="C"
@@ -291,7 +291,7 @@ export function PowerGraph({
   ];
 
   return (
-    <AutoSyncedBigGraph
+    <BigGraph
       syncHook={syncHook}
       newData={powerData}
       unit="W"
@@ -350,7 +350,7 @@ export function EnergyGraph({
   ];
 
   return (
-    <AutoSyncedBigGraph
+    <BigGraph
       syncHook={syncHook}
       newData={energyData}
       unit="kWh"
