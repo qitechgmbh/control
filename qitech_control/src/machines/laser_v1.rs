@@ -20,11 +20,14 @@ use qitech_framework::machine::ModbusDevice;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::machine_build;
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 use qitech_framework::modbus::ModbusDevice;
 use qitech_framework::modbus::devices::qitech_laser::LaserDevice;
 use qitech_framework::modbus::devices::qitech_laser::LaserError;
 >>>>>>> 1a0a3cd (handle Frame skips (#1798))
+=======
+>>>>>>> 9dd2ad2 (fixed compile errors and logic errors for framework)
 use qitech_lib::units::Length;
 use qitech_lib::units::length::millimeter;
 
