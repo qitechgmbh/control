@@ -7,6 +7,13 @@ use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::MachineBuild;
 use qitech_framework::machine_build;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
+<<<<<<< HEAD
+=======
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::ek1100::EK1100;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2008::EL2008;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3024::EL3024;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el4002::EL4002;
+>>>>>>> 8bcd0b6 (fixed configs)
 use qitech_lib::ethercat_hal::io::analog_input::AnalogInputDevice;
 use qitech_lib::ethercat_hal::io::analog_output::AnalogOutputDevice;
 use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;

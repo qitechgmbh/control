@@ -7,6 +7,15 @@ use qitech_framework::machine::BuildError;
 use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::MachineBuild;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
+<<<<<<< HEAD
+=======
+use qitech_lib::ethercat_hal_devices::ConfigurableDevice;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::ek1100::EK1100;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2004::EL2004;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3021::EL3021;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3204::EL3204;
+use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
+>>>>>>> 8bcd0b6 (fixed configs)
 use qitech_lib::ethercat_hal::io::analog_input::AnalogInputDevice;
 use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
 use qitech_lib::ethercat_hal::io::serial_interface::SerialInterfaceDevice;
@@ -241,6 +250,7 @@ fn init_el6021(
 ) -> BuildResult<Rc<RefCell<EL6021>>> {
     let (device, address) = ctx.find_ethercat_device_and_addr::<EL6021>(role)?;
 
+<<<<<<< HEAD
     // Assumes Default Config doesnt change :)
     let d = device.borrow();
     interface
@@ -248,6 +258,16 @@ fn init_el6021(
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     drop(d);
 
+=======
+    let d = device.borrow();
+    interface.write_configuration(
+                    address,
+                    d.get_config(),
+                    Duration::from_secs(4),
+    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    drop(d);
+    
+>>>>>>> 8bcd0b6 (fixed configs)
     interface
         .enable_dc_sync0(address)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
