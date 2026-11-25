@@ -251,6 +251,7 @@ fn init_el6021(
     let (device, address) = ctx.find_ethercat_device_and_addr::<EL6021>(role)?;
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     // Assumes Default Config doesnt change :)
     let d = device.borrow();
     interface
@@ -259,6 +260,9 @@ fn init_el6021(
     drop(d);
 
 =======
+=======
+    // Assumes Default Config doesnt change :) 
+>>>>>>> 92ee798 (fixed winder build)
     let d = device.borrow();
     interface.write_configuration(
                     address,
