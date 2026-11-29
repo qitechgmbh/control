@@ -94,6 +94,7 @@ export type BigGraphProps = {
   ) => string;
   config: GraphConfig;
   graphId: string;
+  className?: string;
   syncGraph?: PropGraphSync;
   /** Optional ref to receive the uPlot instance when chart is created (e.g. for marker positioning) */
   uplotRefOut?: React.MutableRefObject<uPlot | null>;

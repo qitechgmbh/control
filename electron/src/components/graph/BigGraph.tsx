@@ -21,6 +21,7 @@ import { seriesToUPlotData } from "@/lib/timeseries";
 import { ControlCard } from "@/control/ControlCard";
 import { getAllTimeSeries } from "./createChart";
 import { TargetDashOverlay } from "./TargetDashOverlay";
+import { cn } from "@/lib/utils";
 
 // Collects lines connected to visible series for rendering
 const getVisibleLines = (data: any, visibleSeries: boolean[]) => {
@@ -92,6 +93,7 @@ export function BigGraph({
   renderValue,
   config,
   graphId,
+  className,
   syncGraph,
   uplotRefOut,
   onRegisterForExport,
@@ -491,7 +493,7 @@ export function BigGraph({
   const defaultColors = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6"];
 
   return (
-    <div className="h-[50vh] w-full">
+    <div className={cn("h-[50vh] w-full", className)}>
       <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-gray-200 bg-white shadow">
         <div className="flex shrink-0 items-center justify-between gap-4 pt-4 pr-5 pb-6 pl-6">
           <div className="mt-1 flex min-w-0 flex-1 items-center gap-4">

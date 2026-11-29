@@ -20,6 +20,7 @@ import {
 import { useRef } from "react";
 import { rustEnum } from "@/lib/types";
 import { produce } from "immer"; // <-- Added Import for state updates
+import { recordEthercatFramesLostEvent } from "./ethercatFramesLostHistory";
 
 export type EthercatDevices = z.infer<typeof ethercatDevicesSchema>;
 export const ethercatDevicesSchema = z.object({
@@ -208,9 +209,11 @@ export function mainMessageHandler(
           ethercatState: event,
         }));
       } else if (eventName === "EthercatFramesLostEvent") {
+        const parsed = ethercatFramesLostEventSchema.parse(event);
+        recordEthercatFramesLostEvent(parsed.data);
         store.setState((state) => ({
           ...state,
-          ethercatFramesLost: ethercatFramesLostEventSchema.parse(event),
+          ethercatFramesLost: parsed,
         }));
       } else if (eventName === "MachinesEvent") {
         const validatedEvent = machinesEventSchema.parse(event);
