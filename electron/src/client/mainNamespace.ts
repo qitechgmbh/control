@@ -21,6 +21,7 @@ import { useRef } from "react";
 import { rustEnum } from "@/lib/types";
 import { toast } from "sonner";
 import { resolveEthercatDisconnectError } from "./ethercatDisconnectNotice";
+import { recordEthercatFramesLostEvent } from "./ethercatFramesLostHistory";
 
 export type EthercatDevices = z.infer<typeof ethercatDevicesSchema>;
 export const ethercatDevicesSchema = z.object({
@@ -244,9 +245,11 @@ export function mainMessageHandler(
           ),
         }));
       } else if (eventName === "EthercatFramesLostEvent") {
+        const parsed = ethercatFramesLostEventSchema.parse(event);
+        recordEthercatFramesLostEvent(parsed.data);
         store.setState((state) => ({
           ...state,
-          ethercatFramesLost: ethercatFramesLostEventSchema.parse(event),
+          ethercatFramesLost: parsed,
         }));
       } else if (eventName === "MachinesEvent") {
         const validatedEvent = machinesEventSchema.parse(event);

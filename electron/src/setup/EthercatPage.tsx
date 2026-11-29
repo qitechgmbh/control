@@ -22,6 +22,13 @@ import { restartBackendIntoPreop } from "@/helpers/troubleshoot_helpers";
 import { toast } from "sonner";
 import { TouchButton } from "@/components/touch/TouchButton";
 import { EthercatEnabledToggle } from "./EthercatEnabledToggle";
+import { useEthercatFramesLostHistory } from "@/client/ethercatFramesLostHistory";
+import {
+  AutoSyncedBigGraph,
+  FloatingControlPanel,
+  useGraphSync,
+  type GraphConfig,
+} from "@/components/graph";
 import {
   Table,
   TableBody,
@@ -29,6 +36,102 @@ import {
   TableHead,
   TableRow,
 } from "@/components/ui/table";
+
+const FRAME_SKIPS_GRAPH_CONFIG: GraphConfig = {
+  title: "EtherCAT Frame Skips",
+  icon: "lu:Activity",
+  defaultTimeWindow: 60 * 1000,
+  exportFilename: "ethercat_frame_skips",
+  colors: {
+    primary: "#ef4444",
+    grid: "#e2e8f0",
+    background: "#ffffff",
+  },
+};
+
+const renderIntegerValue = (value: number) =>
+  Math.max(0, Math.round(value)).toString();
+
+function EthercatFrameSkipsSection() {
+  const { framesLostPerSec, maxConsecutivePerSec, stats } =
+    useEthercatFramesLostHistory();
+  const syncHook = useGraphSync("ethercat-frames-lost");
+  const frameSkipSeries = useMemo(
+    () => [
+      {
+        newData: framesLostPerSec,
+        title: "Frames Lost / s",
+        color: "#ef4444",
+      },
+      {
+        newData: maxConsecutivePerSec,
+        title: "Max Consecutive",
+        color: "#f59e0b",
+      },
+    ],
+    [framesLostPerSec, maxConsecutivePerSec],
+  );
+
+  return (
+    <div className="flex flex-col gap-3">
+      <SectionTitle title="Frame Skips Over Time" />
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs">
+          <div className="text-xs font-medium text-neutral-500">Peak Rate</div>
+          <div className="mt-0.5 font-mono text-lg font-bold text-neutral-900">
+            {stats.peakPerSec} / s
+          </div>
+        </div>
+        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs">
+          <div className="text-xs font-medium text-neutral-500">
+            Peak Consecutive
+          </div>
+          <div className="mt-0.5 font-mono text-lg font-bold text-neutral-900">
+            {stats.peakConsecutive}
+          </div>
+        </div>
+        <div
+          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          title="Seconds where max consecutive skips stayed at 1 (typical for isolated scheduler jitter / false positives)"
+        >
+          <div className="text-xs font-medium text-neutral-500">
+            Isolated Glitches (1 consec.)
+          </div>
+          <div className="mt-0.5 font-mono text-lg font-bold text-amber-600">
+            {stats.singleFrameGlitchSeconds} s
+          </div>
+        </div>
+        <div
+          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          title="Seconds with 2 or more consecutive frames lost (sustained drops or link loss)"
+        >
+          <div className="text-xs font-medium text-neutral-500">
+            Consecutive Bursts (&gt;1)
+          </div>
+          <div
+            className={`mt-0.5 font-mono text-lg font-bold ${
+              stats.burstSeconds > 0 ? "text-red-600" : "text-neutral-900"
+            }`}
+          >
+            {stats.burstSeconds} s
+          </div>
+        </div>
+      </div>
+
+      <AutoSyncedBigGraph
+        syncHook={syncHook}
+        graphId="ethercat-frames-lost"
+        className="h-[320px]"
+        newData={frameSkipSeries}
+        renderValue={renderIntegerValue}
+        config={FRAME_SKIPS_GRAPH_CONFIG}
+      />
+
+      <FloatingControlPanel {...syncHook.controlProps} />
+    </div>
+  );
+}
 
 export function createColumns(
   isPreop: boolean,
@@ -176,7 +279,7 @@ export function EthercatPage() {
   };
 
   return (
-    <Page>
+    <Page className="pb-24">
       <SectionTitle title="Interface" right={<EthercatEnabledToggle />}>
         <RefreshIndicator ts={ethercatFramesLost?.ts} />
       </SectionTitle>
@@ -264,6 +367,8 @@ export function EthercatPage() {
           </p>
         </div>
       )}
+
+      <EthercatFrameSkipsSection />
 
       <SectionTitle title="SubDevices" />
       <p>
