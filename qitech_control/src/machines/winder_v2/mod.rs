@@ -32,6 +32,8 @@ use puller::Puller;
 mod spool;
 use spool::Spool;
 
+mod stepper_recovery;
+
 mod tension_arm;
 use tension_arm::TensionArm;
 
@@ -100,6 +102,24 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
         };
 
         self.traverse.update(dt, self.spool.velocity.get());
+
+        let now = std::time::Instant::now();
+        let axis_trips = [
+            ("spool", self.spool.poll_enable_recovery(now)),
+            ("puller", self.puller.poll_enable_recovery(now)),
+            ("traverse", self.traverse.poll_enable_recovery(now)),
+        ];
+        if let Some((axis, reason)) = axis_trips
+            .into_iter()
+            .find_map(|(axis, reason)| reason.map(|r| (axis, r)))
+        {
+            tracing::error!(
+                axis,
+                reason,
+                "Winder stepper recovery tripped; switching to Standby"
+            );
+            _ = self.set_mode(Mode::Standby);
+        }
 
         self.check_spool_automatic_action();
 

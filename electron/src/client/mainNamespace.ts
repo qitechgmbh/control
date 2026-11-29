@@ -20,6 +20,8 @@ import {
 import { useRef } from "react";
 import { rustEnum } from "@/lib/types";
 import { produce } from "immer"; // <-- Added Import for state updates
+import { toast } from "sonner";
+import { resolveEthercatDisconnectError } from "./ethercatDisconnectNotice";
 
 export type EthercatDevices = z.infer<typeof ethercatDevicesSchema>;
 export const ethercatDevicesSchema = z.object({
@@ -164,6 +166,12 @@ export const mainNamespaceStoreSchema = z.object({
   ethercatInterfaceDiscovery: ethercatInterfaceDiscoveryEventSchema.nullable(),
   modbusDevices: modbusDevicesEventSchema.nullable(),
   isIntentionalPreop: z.boolean(),
+  lastEthercatDisconnectError: z
+    .object({
+      message: z.string(),
+      ts: z.number(),
+    })
+    .nullable(),
 });
 
 export type MainNamespaceStore = z.infer<typeof mainNamespaceStoreSchema>;
@@ -177,6 +185,7 @@ export const createMainNamespaceStore = (): StoreApi<MainNamespaceStore> => {
     ethercatInterfaceDiscovery: null,
     modbusDevices: null,
     isIntentionalPreop: false,
+    lastEthercatDisconnectError: null,
   }));
 };
 
@@ -198,14 +207,42 @@ export function mainMessageHandler(
 
     try {
       if (eventName === "EthercatDevicesEvent") {
+        const parsed = ethercatDevicesEventSchema.parse(event);
+        const errorMessage = parsed.data.Error;
+        if (errorMessage) {
+          toast.error("EtherCAT Runtime Stopped", {
+            description: errorMessage,
+            duration: 15000,
+          });
+        }
         store.setState((state) => ({
           ...state,
-          ethercatDevices: event,
+          ethercatDevices: parsed,
+          lastEthercatDisconnectError: errorMessage
+            ? resolveEthercatDisconnectError(
+                state.lastEthercatDisconnectError,
+                {
+                  kind: "devices_error",
+                  message: errorMessage,
+                  ts: parsed.ts,
+                },
+              )
+            : parsed.data.Done
+              ? resolveEthercatDisconnectError(
+                  state.lastEthercatDisconnectError,
+                  { kind: "devices_done" },
+                )
+              : state.lastEthercatDisconnectError,
         }));
       } else if (eventName === "EthercatStateEvent") {
+        const parsed = ethercatStateEventSchema.parse(event);
         store.setState((state) => ({
           ...state,
-          ethercatState: event,
+          ethercatState: parsed,
+          lastEthercatDisconnectError: resolveEthercatDisconnectError(
+            state.lastEthercatDisconnectError,
+            { kind: "state", state: parsed.data.State },
+          ),
         }));
       } else if (eventName === "EthercatFramesLostEvent") {
         store.setState((state) => ({

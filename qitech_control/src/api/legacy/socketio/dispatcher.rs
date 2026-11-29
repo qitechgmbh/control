@@ -5,6 +5,7 @@ use qitech_framework::RuntimeInitEvent;
 use qitech_framework::RuntimeReport;
 use qitech_framework_hub::Listener;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 use crate::api::LegacySharedState;
 use crate::api::legacy;
@@ -15,6 +16,7 @@ pub struct SocketIODispatcher {
     pub state: SharedState,
     pub state_legacy: LegacySharedState,
     pub machines_dirty_rx: mpsc::Receiver<MachineInstanceIdentification>,
+    runtime_lost_tx: watch::Sender<bool>,
 }
 
 impl SocketIODispatcher {
@@ -22,11 +24,13 @@ impl SocketIODispatcher {
         state: SharedState,
         state_legacy: LegacySharedState,
         machines_dirty_rx: mpsc::Receiver<MachineInstanceIdentification>,
+        runtime_lost_tx: watch::Sender<bool>,
     ) -> Self {
         Self {
             state,
             state_legacy,
             machines_dirty_rx,
+            runtime_lost_tx,
         }
     }
 }
@@ -154,7 +158,10 @@ impl Listener for SocketIODispatcher {
 
     fn on_runtime_disconnected(&mut self) {
         self.state_legacy.ns_main.update(|ns| {
-            ns.set_ecat_lost("Runtime disconnected, please refresh the page to reconnect")
+            ns.set_ecat_lost(
+                "EtherCAT runtime stopped after fatal bus error — restarting backend automatically...",
+            )
         });
+        let _ = self.runtime_lost_tx.send(true);
     }
 }

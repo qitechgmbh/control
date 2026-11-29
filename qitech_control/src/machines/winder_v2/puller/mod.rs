@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::Instant;
 
 use qitech_control_core::controllers::second_degree_motion::LinearJerkSpeedControllerDT;
 use qitech_control_core::converters::linear_step_converter::LinearStepConverter;
@@ -22,6 +23,8 @@ use qitech_lib::units::jerk::meter_per_minute_per_second_squared;
 use qitech_lib::units::length::centimeter;
 use qitech_lib::units::velocity::meter_per_minute;
 
+use crate::machines::winder_v2::stepper_recovery::AxisEnableRecovery;
+use crate::machines::winder_v2::stepper_recovery::poll_axis_enable_recovery;
 use crate::machines::winder_v2::types::LaserSubscription;
 use crate::types::RotationDirection;
 
@@ -55,6 +58,9 @@ pub struct Puller {
 
     /// Converts the limited linear speed to angular speed.
     converter: LinearStepConverter,
+
+    /// Rising-edge re-enable recovery controller.
+    recovery: AxisEnableRecovery,
 }
 
 // --- init ---
@@ -90,6 +96,7 @@ impl Puller {
             speed_controller: SpeedController::new::<VARIANT>(ctx)?,
             acceleration_controller,
             converter,
+            recovery: AxisEnableRecovery::from_env(),
         };
 
         Ok(instance)
@@ -106,7 +113,22 @@ impl Puller {
             };
 
             self.device.borrow_mut().set_enabled(Self::PORT, enabled);
+            if !enabled {
+                self.recovery.on_disabled();
+            }
         }
+    }
+
+    pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
+        let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
+        poll_axis_enable_recovery(
+            &mut self.recovery,
+            &self.device,
+            Self::PORT,
+            "puller",
+            wanted_enabled,
+            now,
+        )
     }
 
     pub fn update(

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::Instant;
 
 use qitech_control_core::converters::angular_step_converter::AngularStepConverter;
 use qitech_framework::machine::BuildContext;
@@ -19,6 +20,8 @@ use qitech_lib::units::velocity::meter_per_second;
 use crate::machines::winder_v2::TensionArm;
 use crate::machines::winder_v2::WinderV1;
 use crate::machines::winder_v2::puller::Puller;
+use crate::machines::winder_v2::stepper_recovery::AxisEnableRecovery;
+use crate::machines::winder_v2::stepper_recovery::poll_axis_enable_recovery;
 use crate::types::RotationDirection;
 
 mod types;
@@ -53,6 +56,9 @@ pub struct Spool {
 
     // --- converters ---
     pub(crate) step_converter: AngularStepConverter,
+
+    // --- recovery ---
+    recovery: AxisEnableRecovery,
 }
 
 // --- constants ---
@@ -85,6 +91,7 @@ impl Spool {
             progress: ctx.measurement::<meter>("spool.progress").build()?,
             speed_controller,
             step_converter: AngularStepConverter::new(200),
+            recovery: AxisEnableRecovery::from_env(),
         })
     }
 }
@@ -103,7 +110,22 @@ impl Spool {
                 .borrow_mut()
                 .set_enabled(Self::PORT, dev_enabled);
             self.speed_controller.set_enalbed(sc_enabled);
+            if !dev_enabled {
+                self.recovery.on_disabled();
+            }
         }
+    }
+
+    pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
+        let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
+        poll_axis_enable_recovery(
+            &mut self.recovery,
+            &self.device,
+            Self::PORT,
+            "spool",
+            wanted_enabled,
+            now,
+        )
     }
 
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {

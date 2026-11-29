@@ -138,6 +138,7 @@ export function EthercatPage() {
     ethercatFramesLost,
     ethercatInterfaceDiscovery,
     isIntentionalPreop,
+    lastEthercatDisconnectError,
   } = useMainNamespace();
   const backendConnected = useBackendConnected();
   const [isRestartPreopLoading, setIsRestartPreopLoading] = useState(false);
@@ -199,8 +200,8 @@ export function EthercatPage() {
               <div className="flex w-fit items-center gap-1.5 rounded-full bg-neutral-100 p-0.5 px-3">
                 <div
                   className={`h-2.5 w-2.5 rounded-full ${
-                    !backendConnected
-                      ? "bg-red-400"
+                    !backendConnected || etherCatState === "lost"
+                      ? "bg-red-500"
                       : etherCatState === "preop"
                         ? "bg-yellow-400"
                         : etherCatState === "op"
@@ -244,6 +245,25 @@ export function EthercatPage() {
           </TableRow>
         </TableBody>
       </Table>
+
+      {lastEthercatDisconnectError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-red-900 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold">
+              EtherCAT Runtime Stopped
+            </span>
+            <span className="font-mono text-xs text-red-700">
+              {new Date(lastEthercatDisconnectError.ts).toLocaleString()}
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-red-800">
+            {lastEthercatDisconnectError.message}
+          </p>
+        </div>
+      )}
 
       <SectionTitle title="SubDevices" />
       <p>
