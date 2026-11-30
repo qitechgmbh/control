@@ -7,6 +7,11 @@ use qitech_framework::machine::BuildError;
 use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::MachineBuild;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
+pub use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
+use qitech_lib::ethercat_hal::io::stepper_velocity_el70x1::StepperVelocityEL70x1Device;
+pub use qitech_lib::ethercat_hal::shared_config;
+pub use qitech_lib::ethercat_hal::shared_config::el70x1::EL70x1OperationMode;
+pub use qitech_lib::ethercat_hal::shared_config::el70x1::StmMotorConfiguration;
 use qitech_lib::ethercat_hal_devices::ConfigurableDevice;
 use qitech_lib::ethercat_hal_devices::Configuration;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::ek1100::EK1100;
@@ -20,11 +25,6 @@ pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031_0030::coe::EL
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031_0030::pdo::EL7031_0030PredefinedPdoAssignment;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7041_0052::EL7041_0052;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7041_0052::coe::EL7041_0052Configuration;
-pub use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
-use qitech_lib::ethercat_hal::io::stepper_velocity_el70x1::StepperVelocityEL70x1Device;
-pub use qitech_lib::ethercat_hal::shared_config;
-pub use qitech_lib::ethercat_hal::shared_config::el70x1::EL70x1OperationMode;
-pub use qitech_lib::ethercat_hal::shared_config::el70x1::StmMotorConfiguration;
 use qitech_lib::units::length::meter;
 
 use crate::machines::winder_v2::LaserPointer;
@@ -166,12 +166,10 @@ fn init_el7031_0030(
         pdo_assignment: EL7031_0030PredefinedPdoAssignment::VelocityControlCompact,
         ..Default::default()
     };
-    
-    interface.write_configuration(
-                    addr,
-                    &config,
-                    Duration::from_secs(4),
-    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+
+    interface
+        .write_configuration(addr, &config, Duration::from_secs(4))
+        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
 
     interface
         .enable_dc_sync0(addr)
@@ -198,12 +196,10 @@ fn init_el7041(
         },
         ..Default::default()
     };
-    
-    interface.write_configuration(
-                    addr,
-                    &config,
-                    Duration::from_secs(4),
-    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+
+    interface
+        .write_configuration(addr, &config, Duration::from_secs(4))
+        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     dev.borrow_mut().set_config(config);
 
     interface
@@ -233,11 +229,9 @@ fn init_el7031(
         ..Default::default()
     };
 
-    interface.write_configuration(
-                    addr,
-                    &config,
-                    Duration::from_secs(4),
-    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    interface
+        .write_configuration(addr, &config, Duration::from_secs(4))
+        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     dev.borrow_mut().set_config(config);
 
     interface
@@ -268,11 +262,9 @@ fn init_el7031_0030_spool(
         ..Default::default()
     };
 
-    interface.write_configuration(
-                    addr,
-                    &config,
-                    Duration::from_secs(4),
-    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    interface
+        .write_configuration(addr, &config, Duration::from_secs(4))
+        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     dev.borrow_mut().set_config(config);
     interface
         .enable_dc_sync0(addr)
