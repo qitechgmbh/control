@@ -12,6 +12,13 @@ const DIR = path.dirname(ARG1);
 // Increase V8 heap limit to 4 GB for the renderer (Chromium) process
 app.commandLine.appendSwitch("js-flags", "--max-old-space-size=4096");
 
+// Don't use the GNOME keyring for Chromium's encryption key (cookies, safeStorage). With
+// autologin the keyring is locked, and the first lookup blocks until the D-Bus timeout
+// (~25 s), freezing input and network until then.
+if (process.platform === "linux") {
+  app.commandLine.appendSwitch("password-store", "basic");
+}
+
 // Set consistent app ID for Windows taskbar and GNOME dock integration
 app.setAppUserModelId("de.qitech.control-electron");
 
@@ -76,7 +83,13 @@ async function installExtensions() {
   }
 }
 
-app.whenReady().then(createWindow).then(installExtensions);
+// React DevTools only in development: it hooks into every React commit.
+app
+  .whenReady()
+  .then(createWindow)
+  .then(() => {
+    if (process.env.VITE_DEV_SERVER_URL) return installExtensions();
+  });
 
 //osX only
 app.on("window-all-closed", () => {
