@@ -88,13 +88,10 @@ in
     systemd.services.qitech-control-server = {
       description = "QiTech Control Server";
       wantedBy = [ "multi-user.target" ];
-      # Start only once ClickHouse is ready (its unit is Type=notify): `init_db` needs it at
-      # startup. `wants`, not `requires`, so a ClickHouse restart doesn't stop the machines.
-      after = [
-        "network.target"
-        "clickhouse.service"
-      ];
-      wants = [ "clickhouse.service" ];
+      # Not ordered after ClickHouse: the server migrates the database in the background
+      # and retries until ClickHouse answers, so a slow or failing ClickHouse can't hold
+      # up the machines.
+      after = [ "network.target" ];
 
       serviceConfig = {
         Type = "simple";
