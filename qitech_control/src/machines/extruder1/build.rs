@@ -8,13 +8,21 @@ use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::MachineBuild;
 use qitech_lib::ethercat_hal::EtherCATThreadChannel;
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+use qitech_lib::ethercat_hal::io::analog_input::AnalogInputDevice;
+use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
+use qitech_lib::ethercat_hal::io::serial_interface::SerialInterfaceDevice;
+use qitech_lib::ethercat_hal::io::temperature_input::TemperatureInputDevice;
+>>>>>>> 9c528d8 (fix fmt)
 use qitech_lib::ethercat_hal_devices::ConfigurableDevice;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::ek1100::EK1100;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2004::EL2004;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3021::EL3021;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3204::EL3204;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
+<<<<<<< HEAD
 >>>>>>> 8bcd0b6 (fixed configs)
 use qitech_lib::ethercat_hal::io::analog_input::AnalogInputDevice;
 use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
@@ -26,6 +34,8 @@ use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2004::EL2004;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3021::EL3021;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el3204::EL3204;
 use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
+=======
+>>>>>>> 9c528d8 (fix fmt)
 use qitech_lib::units::ThermodynamicTemperature;
 use qitech_lib::units::energy::kilowatt_hour;
 use qitech_lib::units::power::watt;
@@ -252,6 +262,7 @@ fn init_el6021(
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     // Assumes Default Config doesnt change :)
     let d = device.borrow();
     interface
@@ -263,15 +274,20 @@ fn init_el6021(
 =======
     // Assumes Default Config doesnt change :) 
 >>>>>>> 92ee798 (fixed winder build)
+=======
+    // Assumes Default Config doesnt change :)
+>>>>>>> 9c528d8 (fix fmt)
     let d = device.borrow();
-    interface.write_configuration(
-                    address,
-                    d.get_config(),
-                    Duration::from_secs(4),
-    ).map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    interface
+        .write_configuration(address, d.get_config(), Duration::from_secs(4))
+        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     drop(d);
+<<<<<<< HEAD
     
 >>>>>>> 8bcd0b6 (fixed configs)
+=======
+
+>>>>>>> 9c528d8 (fix fmt)
     interface
         .enable_dc_sync0(address)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
