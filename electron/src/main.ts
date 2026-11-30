@@ -1,5 +1,6 @@
 import { app, BrowserWindow } from "electron";
 import registerListeners from "./helpers/ipc/listeners-register";
+import { startStartupNetLog } from "./helpers/startup-netlog";
 import path from "path";
 import {
   installExtension,
@@ -98,6 +99,7 @@ async function installExtensions() {
 // React DevTools only in development: it hooks into every React commit.
 app
   .whenReady()
+  .then(startStartupNetLog)
   .then(createWindow)
   .then(() => {
     if (process.env.VITE_DEV_SERVER_URL) return installExtensions();

@@ -10,6 +10,7 @@ import {
 } from "./troubleshoot-channels";
 import { getRemovableVolumeRoot } from "../export/removable-media";
 import { SaveFileResult } from "../export/export-channels";
+import { copyStartupNetLog } from "../../startup-netlog";
 
 import fs from "fs";
 import path from "path";
@@ -181,12 +182,20 @@ export function addTroubleshootEventListeners() {
           }
 
           const mountPath = getRemovableVolumeRoot(filePath);
-          resolve({
-            success: true,
-            filePath,
-            isRemovable: mountPath !== null,
-            mountPath: mountPath ?? undefined,
-          });
+
+          // --- Chromium's network log of this start, next to the journal; awaited, so
+          // the stick is not pulled while it is still being written ---
+          const netLogPath = filePath.replace(/\.log$/, "") + "_netlog.json";
+          copyStartupNetLog(netLogPath)
+            .catch((e) => console.error("Failed to export the network log:", e))
+            .finally(() =>
+              resolve({
+                success: true,
+                filePath,
+                isRemovable: mountPath !== null,
+                mountPath: mountPath ?? undefined,
+              }),
+            );
         });
       });
     } catch (error) {
