@@ -66,6 +66,18 @@ function createWindow() {
 
   registerListeners(mainWindow);
 
+  // --- startup diagnostics: put the renderer's [startup] lines into the journal ---
+  const t0 = Date.now();
+  const since = () => `+${((Date.now() - t0) / 1000).toFixed(1)}s`;
+  mainWindow.webContents.on("did-finish-load", () =>
+    console.log(`[startup] ${since()} page loaded`),
+  );
+  mainWindow.webContents.on("console-message", (details) => {
+    if (details.message.startsWith("[startup]")) {
+      console.log(`${details.message} (main ${since()})`);
+    }
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
