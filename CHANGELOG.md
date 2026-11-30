@@ -1,3 +1,23 @@
+# `4.0.2`
+_30.11.2026_
+
+## General
+- [#1803](https://github.com/qitechgmbh/control/pull/1803) Manuals are now shown as PDFs (English and German) instead of Markdown. Added a manual for the Aquapath, and updated the manuals for the Extruder, Laser and Winder
+- [#1798](https://github.com/qitechgmbh/control/pull/1798), [#1804](https://github.com/qitechgmbh/control/pull/1804) Skipped EtherCAT frames are now handled. The EtherCAT setup page shows frame loss statistics
+- [#1806](https://github.com/qitechgmbh/control/pull/1806) The EtherCAT setup page now shows when the backend is searching for an EtherCAT interface and which interface it found
+- The EtherCAT loop now uses io_uring with realtime optimizations enabled
+
+## Operating System
+- [#1816](https://github.com/qitechgmbh/control/pull/1816) CPU 3 is now reserved for the EtherCAT loop. Other processes run on CPUs 0-2. This reservation is lifted during updates so they run at full speed
+- [#1807](https://github.com/qitechgmbh/control/pull/1807) Fixed the NixOS installer failing with a "bad superblock" error when the disk had been partitioned before. The installer now also checks its dependencies and shows clear errors when a partition or filesystem is missing
+
+## Dependencies
+- [#1769](https://github.com/qitechgmbh/control/pull/1769), [#1775](https://github.com/qitechgmbh/control/pull/1775), [#1787](https://github.com/qitechgmbh/control/pull/1787), [#1789](https://github.com/qitechgmbh/control/pull/1789), [#1791](https://github.com/qitechgmbh/control/pull/1791), [#1794](https://github.com/qitechgmbh/control/pull/1794), [#1796](https://github.com/qitechgmbh/control/pull/1796) Update nixpkgs
+- [#1799](https://github.com/qitechgmbh/control/pull/1799) Update Rust & Electron dependencies (Electron 45.1.0, React 19.2.9, tokio 1.53.3) and fix vulnerable npm dependencies
+- Update QiTech Framework and QiTech Lib
+
+**Full Changelog**: https://github.com/qitechgmbh/control/compare/4.0.1...4.0.2
+
 # `4.0.1`
 _28.10.2026_
 
