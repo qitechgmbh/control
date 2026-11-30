@@ -35,6 +35,8 @@ pub enum State {
     Uninitialized,
 }
 
+const TRANSACTION_STALL_TIMEOUT: Duration = Duration::from_millis(500);
+
 #[derive(Debug)]
 pub struct ModbusSerialInterface {
     baudrate: Option<u32>,
@@ -48,10 +50,12 @@ pub struct ModbusSerialInterface {
     request_map: HashMap<u32, ModbusRequest>,
     request_metadata_map: HashMap<u32, RequestMetaData>,
     last_ts: Instant,
+    state_entered_at: Instant,
 }
 
 impl ModbusSerialInterface {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             baudrate: None,
             encoding: None,
@@ -61,7 +65,8 @@ impl ModbusSerialInterface {
             last_message_size: 0,
             last_message_delay: 0,
             state: State::Uninitialized,
-            last_ts: Instant::now(),
+            last_ts: now,
+            state_entered_at: now,
             last_message_id: 0,
             no_response_expected: false,
         }
@@ -243,17 +248,29 @@ impl ModbusSerialInterface {
             State::WaitingForResponse => match self.read_modbus_response(serial_interface) {
                 Ok(response) => {
                     self.response = Some(response);
+                    self.state_entered_at = now_ts;
                 }
 
                 Err(_) => {
                     self.response = None;
                     if self.no_response_expected {
                         self.state = State::ReadyToSend;
+                        self.state_entered_at = now_ts;
+                    } else if now_ts.saturating_duration_since(self.state_entered_at)
+                        >= TRANSACTION_STALL_TIMEOUT
+                    {
+                        tracing::warn!(
+                            last_message_id = self.last_message_id,
+                            "Modbus response stalled; resetting interface to ReadyToSend"
+                        );
+                        self.state = State::ReadyToSend;
+                        self.state_entered_at = now_ts;
                     }
                 }
             },
             State::ReadyToSend => {
                 self.send_modbus_request(serial_interface);
+                self.state_entered_at = now_ts;
                 // Remove the sent request
                 self.request_map.remove(&self.last_message_id);
                 self.request_metadata_map.remove(&self.last_message_id);
@@ -262,6 +279,7 @@ impl ModbusSerialInterface {
             State::WaitingForReceiveAccept => {
                 // Waste at least one Ethercat Cycle here to ensure that request/response stay in sync
                 self.state = State::ReadyToSend;
+                self.state_entered_at = now_ts;
             }
             State::WaitingForRequestAccept => {
                 // An empty vec is used to check if we are finished with writing the message
@@ -269,14 +287,129 @@ impl ModbusSerialInterface {
                 match serial_interface.serial_interface_write_message(0, vec![]) {
                     Ok(finished) if finished => {
                         self.state = State::WaitingForResponse;
+                        self.state_entered_at = now_ts;
+                    }
+                    Ok(_)
+                        if now_ts.saturating_duration_since(self.state_entered_at)
+                            >= TRANSACTION_STALL_TIMEOUT =>
+                    {
+                        tracing::warn!(
+                            last_message_id = self.last_message_id,
+                            "Modbus request accept stalled; resetting interface to ReadyToSend"
+                        );
+                        self.state = State::ReadyToSend;
+                        self.state_entered_at = now_ts;
                     }
                     Err(_) => {
                         self.state = State::ReadyToSend;
+                        self.state_entered_at = now_ts;
                     }
                     _ => {} // Still waiting
                 }
             }
             State::Uninitialized => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modbus::ModbusFunctionCode;
+    use qitech_lib::ethercat_hal::DeviceError;
+
+    struct StubSerialInterface {
+        write_finished: bool,
+        writes: usize,
+    }
+
+    impl SerialInterfaceDevice for StubSerialInterface {
+        fn serial_interface_read_message(&mut self, _port: usize) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn serial_interface_write_message(
+            &mut self,
+            _port: usize,
+            message: Vec<u8>,
+        ) -> Result<bool, DeviceError> {
+            if !message.is_empty() {
+                self.writes += 1;
+            }
+            Ok(self.write_finished)
+        }
+
+        fn serial_interface_has_messages(&mut self, _port: usize) -> bool {
+            false
+        }
+
+        fn get_serial_encoding(&self, _port: usize) -> Option<SerialEncoding> {
+            Some(SerialEncoding::Coding8N1)
+        }
+
+        fn get_baudrate(&self, _port: usize) -> Option<u32> {
+            Some(19_200)
+        }
+
+        fn serial_interface_initialize(&mut self, _port: usize) -> bool {
+            true
+        }
+    }
+
+    fn dummy_request() -> ModbusRequest {
+        ModbusRequest {
+            slave_id: 1,
+            function_code: ModbusFunctionCode::ReadHoldingRegister,
+            data: vec![0x00, 0x01, 0x00, 0x01],
+        }
+    }
+
+    #[test]
+    fn stalled_waiting_for_response_resets_to_ready_after_timeout() {
+        let mut iface = ModbusSerialInterface::new();
+        let mut dev = StubSerialInterface {
+            write_finished: true,
+            writes: 0,
+        };
+        assert!(iface.initialize(&mut dev));
+
+        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        let t0 = Instant::now();
+        iface.act(t0 + Duration::from_millis(50), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+
+        iface.act(t0 + Duration::from_millis(55), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForResponse));
+
+        // Before 500 ms stall timeout, remains WaitingForResponse
+        iface.act(t0 + Duration::from_millis(200), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForResponse));
+
+        // At 500 ms since entering WaitingForResponse, resets to ReadyToSend
+        iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert!(matches!(iface.state, State::ReadyToSend));
+    }
+
+    #[test]
+    fn stalled_waiting_for_request_accept_resets_to_ready_after_timeout() {
+        let mut iface = ModbusSerialInterface::new();
+        let mut dev = StubSerialInterface {
+            write_finished: false,
+            writes: 0,
+        };
+        assert!(iface.initialize(&mut dev));
+
+        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        let t0 = Instant::now();
+        iface.act(t0 + Duration::from_millis(50), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+
+        // Still waiting before 500 ms stall timeout
+        iface.act(t0 + Duration::from_millis(250), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+
+        // After 500 ms since entering WaitingForRequestAccept, resets to ReadyToSend
+        iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert!(matches!(iface.state, State::ReadyToSend));
     }
 }

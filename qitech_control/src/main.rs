@@ -20,19 +20,11 @@ use qitech_framework::run_with_hub;
 use qitech_framework::run_with_tui;
 use qitech_framework::runtime::EtherCATConfig;
 use qitech_framework::runtime::RuntimeConfiguration;
-use qitech_lib::ethercat_hal::BECKHOFF_VENDOR_ID;
 use qitech_lib::ethercat_hal::DcConfiguration;
 use qitech_lib::ethercat_hal::MasterConfiguration;
 use qitech_lib::ethercat_hal::OpRecoveryConfig;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-
-const EL7031_PRODUCT_ID: u32 = 0x1b77_3052;
-const EL7041_0052_PRODUCT_ID: u32 = 0x1b81_3052;
-const RECOVERABLE_STEPPER_IDENTITIES: &[(u32, u32)] = &[
-    (BECKHOFF_VENDOR_ID, EL7031_PRODUCT_ID),
-    (BECKHOFF_VENDOR_ID, EL7041_0052_PRODUCT_ID),
-];
 
 use crate::machines::ExtruderV1;
 use crate::machines::ExtruderV2;
@@ -181,13 +173,13 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         dc_config,
         wkc_mismatch_threshold: 5,
         op_ramp_grace_cycles: 10000,
-        max_consecutive_tx_rx_failures: env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 8)
+        max_consecutive_tx_rx_failures: env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 500)
             .min(u32::MAX as u64) as u32,
         pdu_timeout: Duration::from_millis(env_positive_u64("ETHERCAT_PDU_TIMEOUT_MS", 300)),
         op_pdu_timeout: Duration::from_millis(env_positive_u64("ETHERCAT_OP_PDU_TIMEOUT_MS", 10)),
         op_recovery: OpRecoveryConfig {
             enabled: env_bool("ETHERCAT_OP_RECOVERY_ENABLED", true),
-            allowed_identities: Some(RECOVERABLE_STEPPER_IDENTITIES),
+            allowed_identities: None,
             ..OpRecoveryConfig::default()
         },
     };
@@ -233,23 +225,25 @@ mod tests {
     }
 
     #[test]
-    fn ecat_config_defaults_stay_under_100ms_sm_watchdog() {
+    fn ecat_config_defaults_bridge_five_seconds_with_debounced_op_recovery() {
         let cfg = ecat_config(false);
         let master = cfg.master_config;
 
         assert_eq!(master.pdu_timeout, Duration::from_millis(300));
         assert_eq!(master.op_pdu_timeout, Duration::from_millis(10));
-        assert_eq!(master.max_consecutive_tx_rx_failures, 8);
-        assert!(
-            master.op_pdu_timeout * master.max_consecutive_tx_rx_failures
-                < Duration::from_millis(100)
+        assert_eq!(master.max_consecutive_tx_rx_failures, 500);
+        assert_eq!(
+            master.op_pdu_timeout * master.max_consecutive_tx_rx_failures,
+            Duration::from_secs(5)
         );
         assert!(master.op_recovery.enabled);
+        assert_eq!(master.op_recovery.allowed_identities, None);
+        assert_eq!(master.op_recovery.stable_cycles_before_recovery, 50);
         assert!(master.realtime_optimizations.is_none());
     }
 
     #[test]
-    fn op_recovery_identity_allowlist_restricts_to_el70xx_steppers() {
+    fn op_recovery_allows_all_line_terminals() {
         let cfg = ecat_config(false).master_config.op_recovery;
 
         let el7031 = EL7031::identity();
@@ -265,9 +259,8 @@ mod tests {
             el7031_0030.product
         ));
         assert!(is_identity_allowed(&cfg, el7041.vendor, el7041.product));
-
-        assert!(!is_identity_allowed(&cfg, el2004.vendor, el2004.product));
-        assert!(!is_identity_allowed(&cfg, el6021.vendor, el6021.product));
-        assert!(!is_identity_allowed(&cfg, WAGO_VENDOR_ID, 0x0750_0354));
+        assert!(is_identity_allowed(&cfg, el2004.vendor, el2004.product));
+        assert!(is_identity_allowed(&cfg, el6021.vendor, el6021.product));
+        assert!(is_identity_allowed(&cfg, WAGO_VENDOR_ID, 0x0750_0354));
     }
 }

@@ -25,7 +25,7 @@ impl Default for AxisRecoveryConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_attempts: 3,
+            max_attempts: 5,
             window: Duration::from_secs(60),
             debounce: Duration::from_millis(20),
             pulse_low: Duration::from_millis(20),
@@ -391,8 +391,10 @@ mod tests {
     }
 
     #[test]
-    fn circuit_breaker_trips_on_fourth_fault_and_recovers_after_window() {
-        let mut recovery = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+    fn circuit_breaker_trips_after_max_attempts_and_recovers_after_window() {
+        let cfg = AxisRecoveryConfig::default();
+        assert_eq!(cfg.max_attempts, 5);
+        let mut recovery = AxisEnableRecovery::new(cfg);
         let mut t = Instant::now();
 
         assert_eq!(
@@ -400,7 +402,7 @@ mod tests {
             AxisRecoveryAction::None
         );
 
-        for attempt in 1..=3 {
+        for attempt in 1..=cfg.max_attempts {
             t += Duration::from_millis(10);
             assert_eq!(
                 recovery.update(true, recoverable_fault_input(), t),
@@ -424,7 +426,7 @@ mod tests {
             assert_eq!(recovery.attempts_in_window(t), attempt);
         }
 
-        // 4th drop within 60 s must trip to Standby without pulsing
+        // Next drop within 60 s must trip to Standby without pulsing
         t += Duration::from_millis(10);
         assert_eq!(
             recovery.update(true, recoverable_fault_input(), t),
