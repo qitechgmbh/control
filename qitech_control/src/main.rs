@@ -150,6 +150,9 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
     }
 }
 
+/// Returns the `control_hub` client at once and runs the migrations in the background,
+/// retrying until ClickHouse answers. The machines must not wait for the database: inserts
+/// made before the migrations have run fail and are logged by the writer.
 async fn init_db() -> clickhouse::Client {
     let client = clickhouse::Client::default()
         .with_url("http://127.0.0.1:8123")
@@ -157,75 +160,99 @@ async fn init_db() -> clickhouse::Client {
         .with_setting("allow_experimental_json_type", "1")
         .with_setting("input_format_binary_read_json_as_string", "1");
 
-    // --- create database ---
-    client
-        .query("CREATE DATABASE IF NOT EXISTS control_hub")
-        .execute()
-        .await
-        .unwrap();
-
-    // --- create migration ---
-    let migration = include_str!("../migrations/init_machine_config_property_records.sql");
-    client.query(migration).execute().await.unwrap();
-
-    let migration = include_str!("../migrations/init_machine_state_property_records.sql");
-    client.query(migration).execute().await.unwrap();
-
-    let migration = include_str!("../migrations/init_machine_measurements.sql");
-    client.query(migration).execute().await.unwrap();
-    upgrade_machine_measurements(&client).await;
-    upgrade_machine_measurements_projections(&client).await;
-
-    let migration = include_str!("../migrations/init_machine_events.sql");
-    client.query(migration).execute().await.unwrap();
-
-    let migration = include_str!("../migrations/init_machine_markers.sql");
-    client.query(migration).execute().await.unwrap();
+    let migrate_client = client.clone();
+    tokio::spawn(async move {
+        let mut attempt: u32 = 0;
+        loop {
+            match migrate_db(&migrate_client).await {
+                Ok(()) => {
+                    tracing::info!("database migrations done");
+                    break;
+                }
+                Err(e) => {
+                    attempt += 1;
+                    if attempt == 1 || attempt % 12 == 0 {
+                        tracing::warn!(attempt, "database migrations failed, retrying: {e:#}");
+                    }
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    });
 
     // --- select database ---
     client.with_database("control_hub")
 }
 
+async fn migrate_db(client: &clickhouse::Client) -> anyhow::Result<()> {
+    // --- create database ---
+    client
+        .query("CREATE DATABASE IF NOT EXISTS control_hub")
+        .execute()
+        .await?;
+
+    // --- create migration ---
+    let migration = include_str!("../migrations/init_machine_config_property_records.sql");
+    client.query(migration).execute().await?;
+
+    let migration = include_str!("../migrations/init_machine_state_property_records.sql");
+    client.query(migration).execute().await?;
+
+    let migration = include_str!("../migrations/init_machine_measurements.sql");
+    client.query(migration).execute().await?;
+    upgrade_machine_measurements(client).await?;
+    upgrade_machine_measurements_projections(client).await?;
+
+    let migration = include_str!("../migrations/init_machine_events.sql");
+    client.query(migration).execute().await?;
+
+    let migration = include_str!("../migrations/init_machine_markers.sql");
+    client.query(migration).execute().await?;
+
+    Ok(())
+}
+
 /// Upgrades a `machine_measurements` table from before the codecs (with the `by_time`
 /// projection) in place. Skipped once the table has the new definition, so it does not
 /// queue a mutation on every start.
-async fn upgrade_machine_measurements(client: &clickhouse::Client) {
+async fn upgrade_machine_measurements(client: &clickhouse::Client) -> anyhow::Result<()> {
     let create: String = client
         .query(
             "SELECT create_table_query FROM system.tables
              WHERE database = 'control_hub' AND name = 'machine_measurements'",
         )
         .fetch_one()
-        .await
-        .unwrap();
+        .await?;
     if !create.contains("by_time") && create.contains("DoubleDelta") {
-        return;
+        return Ok(());
     }
 
     tracing::info!("upgrading machine_measurements storage (drop projection, add codecs)");
     let upgrade = include_str!("../migrations/upgrade_machine_measurements_storage.sql");
     for statement in sql_statements(upgrade) {
-        client.query(&statement).execute().await.unwrap();
+        client.query(&statement).execute().await?;
     }
+    Ok(())
 }
 
 /// Adds the history projections (see `init_machine_measurements.sql`) to a table created
 /// before them, and fills them for parts written before they existed. The fill is a
 /// background mutation; it is started again on the next start if it was interrupted.
-async fn upgrade_machine_measurements_projections(client: &clickhouse::Client) {
+async fn upgrade_machine_measurements_projections(
+    client: &clickhouse::Client,
+) -> anyhow::Result<()> {
     let create: String = client
         .query(
             "SELECT create_table_query FROM system.tables
              WHERE database = 'control_hub' AND name = 'machine_measurements'",
         )
         .fetch_one()
-        .await
-        .unwrap();
+        .await?;
     if !create.contains("p_5s") || !create.contains("p_1m") {
         tracing::info!("adding the history projections to machine_measurements");
         let upgrade = include_str!("../migrations/upgrade_machine_measurements_projections.sql");
         for statement in sql_statements(upgrade) {
-            client.query(&statement).execute().await.unwrap();
+            client.query(&statement).execute().await?;
         }
     }
 
@@ -236,8 +263,7 @@ async fn upgrade_machine_measurements_projections(client: &clickhouse::Client) {
                AND NOT (has(projections, 'p_5s') AND has(projections, 'p_1m'))",
         )
         .fetch_one()
-        .await
-        .unwrap();
+        .await?;
     let fill_running: u64 = client
         .query(
             "SELECT count() FROM system.mutations
@@ -245,8 +271,7 @@ async fn upgrade_machine_measurements_projections(client: &clickhouse::Client) {
                AND NOT is_done AND command ILIKE '%MATERIALIZE PROJECTION%'",
         )
         .fetch_one()
-        .await
-        .unwrap();
+        .await?;
     if parts_missing > 0 && fill_running == 0 {
         tracing::info!(
             parts_missing,
@@ -258,10 +283,10 @@ async fn upgrade_machine_measurements_projections(client: &clickhouse::Client) {
                     "ALTER TABLE control_hub.machine_measurements MATERIALIZE PROJECTION {projection}"
                 ))
                 .execute()
-                .await
-                .unwrap();
+                .await?;
         }
     }
+    Ok(())
 }
 
 /// The statements of a migration file: `--` comment lines removed (they may contain
