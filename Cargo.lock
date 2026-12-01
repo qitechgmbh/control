@@ -1304,9 +1304,9 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "hash32 0.3.1",
  "serde_core",
@@ -2196,7 +2196,7 @@ dependencies = [
  "crc",
  "erased-serde",
  "euclid",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "postcard",
  "qitech_control_core",
  "qitech_framework",
@@ -2230,7 +2230,7 @@ dependencies = [
  "bitvec",
  "chrono",
  "crossbeam",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "postcard",
  "qitech_framework_core",
  "qitech_framework_hub",
@@ -2308,7 +2308,7 @@ dependencies = [
  "chrono",
  "crossbeam",
  "crossterm",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "indexmap",
  "postcard",
  "qitech_framework_core",
