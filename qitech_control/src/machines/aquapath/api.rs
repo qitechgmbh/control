@@ -13,7 +13,7 @@ pub struct NoticeEvent {
 
 /// Handlers the framework invokes when a config property is written or a command runs.
 /// Per-reservoir handlers are generic over the [`Side`] they act on.
-impl<const VARIANT: usize> Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
     pub fn on_target_temperature_changed<S: Side>(&mut self) -> ActResult {
         let min_settable = self.min_settable_temperature().get::<degree_celsius>();
         S::reservoir(self).apply_target_temperature(min_settable);

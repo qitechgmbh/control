@@ -37,7 +37,7 @@ const RIGHT_TEMP_SENSOR_PORT: usize = 3; // AI4
 
 // --- Digital Output Ports (EL2008) ---
 const LEFT_PUMP_PORT: usize = 0; // DO1
-const LEFT_HEATING_RELAY_PORT: usize = 1; // DO2, V1 only: the V2 left reservoir has no heater
+const LEFT_HEATING_RELAY_PORT: usize = 1; // DO2, dual-heated only
 const LEFT_COOLING_RELAY_PORT: usize = 3; // DO4
 const RIGHT_PUMP_PORT: usize = 4; // DO5
 const RIGHT_HEATING_RELAY_PORT: usize = 5; // DO6
@@ -91,7 +91,7 @@ fn init_el3024(
     Ok(el3024.0)
 }
 
-impl<const VARIANT: usize> MachineBuild for Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> MachineBuild for Aquapath<LEFT_HEATED> {
     fn build(ctx: &mut BuildContext) -> BuildResult<Self> {
         let interface = ctx.get_ethercat_interface()?;
         let _ = init_ek1100(ctx)?;
@@ -106,7 +106,7 @@ impl<const VARIANT: usize> MachineBuild for Aquapath<VARIANT> {
     }
 }
 
-impl<const VARIANT: usize> Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
     fn init_commands(ctx: &mut BuildContext) -> BuildResult<()> {
         ctx.command("state.set_standby")
             .execute(Self::switch_to_standby)
@@ -129,7 +129,7 @@ impl<const VARIANT: usize> Aquapath<VARIANT> {
         Ok(())
     }
 
-    #[machine_build(AquapathV1)]
+    #[machine_build(AquapathDualHeated)]
     fn new(
         ctx: &mut BuildContext,
         relais_controller: Rc<RefCell<dyn DigitalOutputDevice>>,
@@ -155,7 +155,7 @@ impl<const VARIANT: usize> Aquapath<VARIANT> {
             fan: fan_speed_control.clone(),
             sensor: as006_sensor.clone(),
             pump_relay_port: LEFT_PUMP_PORT,
-            heating_relay_port: Self::LEFT_CAN_HEAT.then_some(LEFT_HEATING_RELAY_PORT),
+            heating_relay_port: LEFT_HEATED.then_some(LEFT_HEATING_RELAY_PORT),
             cooling_relay_port: LEFT_COOLING_RELAY_PORT,
             fan_port: LEFT_FAN_SPEED_PORT,
             flow_sensor_port: LEFT_FLOW_SENSOR_PORT,
@@ -186,8 +186,8 @@ impl<const VARIANT: usize> Aquapath<VARIANT> {
                 .default(22.0)
                 .build()?,
             notice_event_emitter: ctx.event("notice_event").build()?,
-            left: Reservoir::build_left::<VARIANT>(ctx, left_controller)?,
-            right: Reservoir::build_right::<VARIANT>(ctx, right_controller)?,
+            left: Reservoir::build_left::<LEFT_HEATED>(ctx, left_controller)?,
+            right: Reservoir::build_right::<LEFT_HEATED>(ctx, right_controller)?,
         })
     }
 }

@@ -72,8 +72,8 @@ import { AquapathGraphPage } from "@/machines/aquapath/AquapathGraph";
 import { AquapathSettingsPage } from "@/machines/aquapath/AquapathSettings";
 import { AquapathManualPage } from "@/machines/aquapath/AquapathManual";
 import {
-  aquapath1Variant,
-  aquapath2Variant,
+  dualHeatedAquapath,
+  singleHeatedAquapath,
 } from "@/machines/aquapath/variants";
 
 import { TestMachinePage } from "@/machines/minimal_machines/testmachine/TestMachinePage";
@@ -514,62 +514,62 @@ export const mock1PresetsRoute = createRoute({
   component: () => <Mock1PresetsPage />,
 });
 
-export const aquapath1SerialRoute = createRoute({
+export const aquapathDualHeatedSerialRoute = createRoute({
   getParentRoute: () => machinesRoute,
   path: "aquapath1/$serial",
-  component: () => <AquapathPage variant={aquapath1Variant} />,
+  component: () => <AquapathPage variant={dualHeatedAquapath} />,
 });
 
-export const aquapath1GraphRoute = createRoute({
-  getParentRoute: () => aquapath1SerialRoute,
+export const aquapathDualHeatedGraphRoute = createRoute({
+  getParentRoute: () => aquapathDualHeatedSerialRoute,
   path: "graph",
-  component: () => <AquapathGraphPage variant={aquapath1Variant} />,
+  component: () => <AquapathGraphPage variant={dualHeatedAquapath} />,
 });
 
-export const aquapath1ControlRoute = createRoute({
-  getParentRoute: () => aquapath1SerialRoute,
+export const aquapathDualHeatedControlRoute = createRoute({
+  getParentRoute: () => aquapathDualHeatedSerialRoute,
   path: "control",
-  component: () => <AquapathControlPage variant={aquapath1Variant} />,
+  component: () => <AquapathControlPage variant={dualHeatedAquapath} />,
 });
 
-export const aquapath1SettingsRoute = createRoute({
-  getParentRoute: () => aquapath1SerialRoute,
+export const aquapathDualHeatedSettingsRoute = createRoute({
+  getParentRoute: () => aquapathDualHeatedSerialRoute,
   path: "settings",
-  component: () => <AquapathSettingsPage variant={aquapath1Variant} />,
+  component: () => <AquapathSettingsPage variant={dualHeatedAquapath} />,
 });
 
-export const aquapath1ManualRoute = createRoute({
-  getParentRoute: () => aquapath1SerialRoute,
+export const aquapathDualHeatedManualRoute = createRoute({
+  getParentRoute: () => aquapathDualHeatedSerialRoute,
   path: "manual",
   component: () => <AquapathManualPage />,
 });
 
-export const aquapath2SerialRoute = createRoute({
+export const aquapathSingleHeatedSerialRoute = createRoute({
   getParentRoute: () => machinesRoute,
   path: "aquapath2/$serial",
-  component: () => <AquapathPage variant={aquapath2Variant} />,
+  component: () => <AquapathPage variant={singleHeatedAquapath} />,
 });
 
-export const aquapath2GraphRoute = createRoute({
-  getParentRoute: () => aquapath2SerialRoute,
+export const aquapathSingleHeatedGraphRoute = createRoute({
+  getParentRoute: () => aquapathSingleHeatedSerialRoute,
   path: "graph",
-  component: () => <AquapathGraphPage variant={aquapath2Variant} />,
+  component: () => <AquapathGraphPage variant={singleHeatedAquapath} />,
 });
 
-export const aquapath2ControlRoute = createRoute({
-  getParentRoute: () => aquapath2SerialRoute,
+export const aquapathSingleHeatedControlRoute = createRoute({
+  getParentRoute: () => aquapathSingleHeatedSerialRoute,
   path: "control",
-  component: () => <AquapathControlPage variant={aquapath2Variant} />,
+  component: () => <AquapathControlPage variant={singleHeatedAquapath} />,
 });
 
-export const aquapath2SettingsRoute = createRoute({
-  getParentRoute: () => aquapath2SerialRoute,
+export const aquapathSingleHeatedSettingsRoute = createRoute({
+  getParentRoute: () => aquapathSingleHeatedSerialRoute,
   path: "settings",
-  component: () => <AquapathSettingsPage variant={aquapath2Variant} />,
+  component: () => <AquapathSettingsPage variant={singleHeatedAquapath} />,
 });
 
-export const aquapath2ManualRoute = createRoute({
-  getParentRoute: () => aquapath2SerialRoute,
+export const aquapathSingleHeatedManualRoute = createRoute({
+  getParentRoute: () => aquapathSingleHeatedSerialRoute,
   path: "manual",
   component: () => <AquapathManualPage />,
 });
@@ -778,17 +778,17 @@ export const rootTree = RootRoute.addChildren([
 
       testMotorSerialRoute.addChildren([testMotorControlRoute]),
 
-      aquapath1SerialRoute.addChildren([
-        aquapath1ControlRoute,
-        aquapath1GraphRoute,
-        aquapath1SettingsRoute,
-        aquapath1ManualRoute,
+      aquapathDualHeatedSerialRoute.addChildren([
+        aquapathDualHeatedControlRoute,
+        aquapathDualHeatedGraphRoute,
+        aquapathDualHeatedSettingsRoute,
+        aquapathDualHeatedManualRoute,
       ]),
-      aquapath2SerialRoute.addChildren([
-        aquapath2ControlRoute,
-        aquapath2GraphRoute,
-        aquapath2SettingsRoute,
-        aquapath2ManualRoute,
+      aquapathSingleHeatedSerialRoute.addChildren([
+        aquapathSingleHeatedControlRoute,
+        aquapathSingleHeatedGraphRoute,
+        aquapathSingleHeatedSettingsRoute,
+        aquapathSingleHeatedManualRoute,
       ]),
 
       winder2_7031SerialRoute.addChildren([

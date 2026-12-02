@@ -2,7 +2,7 @@ qms_version: 1.0
 revision: 1
 
 identification:
-  name: aquapath_v2
+  name: aquapath_single_heated
   vendor_id: 1
   machine_id: 11
 

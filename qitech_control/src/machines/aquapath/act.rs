@@ -6,7 +6,7 @@ use qitech_framework::machine::Machine;
 
 use super::Aquapath;
 
-impl<const VARIANT: usize> Machine for Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> Machine for Aquapath<LEFT_HEATED> {
     fn act(&mut self, _: Duration) -> ActResult {
         let now = Instant::now();
 

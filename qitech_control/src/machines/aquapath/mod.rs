@@ -25,12 +25,9 @@ pub mod new;
 pub mod reservoir;
 
 /// The 2025 Aquapath: both reservoirs heat and cool.
-pub const VARIANT_V1: usize = 0;
+pub type AquapathDualHeated = Aquapath<true>;
 /// The 2026 Aquapath: only the right reservoir has a heater, the left one can only cool.
-pub const VARIANT_V2: usize = 1;
-
-pub type AquapathV1 = Aquapath<VARIANT_V1>;
-pub type AquapathV2 = Aquapath<VARIANT_V2>;
+pub type AquapathSingleHeated = Aquapath<false>;
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default, EnumProperty)]
 pub enum AquapathV1Mode {
@@ -45,9 +42,8 @@ impl fmt::Display for AquapathV1Mode {
     }
 }
 
-/// Both variants share the terminals, the controllers and the schema body; they differ
-/// only in identification and in whether the left reservoir has a heater.
-pub struct Aquapath<const VARIANT: usize> {
+/// `LEFT_HEATED` is the only difference between the variants (besides identification).
+pub struct Aquapath<const LEFT_HEATED: bool> {
     mode: AquapathV1Mode,
     mode_state: StateProperty<AquapathV1Mode>,
     ambient_temperature_calibration: ThermodynamicTemperature,
@@ -57,40 +53,35 @@ pub struct Aquapath<const VARIANT: usize> {
     notice_event_emitter: EventEmitter<NoticeEvent>,
 }
 
-impl MachineDescriptor for AquapathV1 {
+impl MachineDescriptor for AquapathDualHeated {
     const IDENTIFICATION: MachineIdentification = MachineIdentification {
         vendor_id: vendors::QITECH.id,
         machine_id: 9,
     };
-
-    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_v1.yaml");
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_dual_heated.yaml");
 }
 
-impl MachineDescriptor for AquapathV2 {
+impl MachineDescriptor for AquapathSingleHeated {
     const IDENTIFICATION: MachineIdentification = MachineIdentification {
         vendor_id: vendors::QITECH.id,
         machine_id: 11,
     };
-
-    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_v2.yaml");
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_single_heated.yaml");
 }
 
-impl<const VARIANT: usize> fmt::Display for Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> fmt::Display for Aquapath<LEFT_HEATED> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match VARIANT {
-            VARIANT_V2 => write!(f, "AquapathV2"),
-            _ => write!(f, "AquapathV1"),
+        match LEFT_HEATED {
+            true => write!(f, "AquapathDualHeated"),
+            false => write!(f, "AquapathSingleHeated"),
         }
     }
 }
 
-impl<const VARIANT: usize> Aquapath<VARIANT> {
+impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
     pub const DEFAULT_PID_KP: f64 = 0.16;
     pub const DEFAULT_PID_KI: f64 = 0.02;
     pub const DEFAULT_PID_KD: f64 = 0.0;
-
-    /// Whether the left reservoir has a heating element. The right one always does.
-    pub const LEFT_CAN_HEAT: bool = VARIANT != VARIANT_V2;
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
         [&mut self.left, &mut self.right]
@@ -201,21 +192,17 @@ impl<const VARIANT: usize> Aquapath<VARIANT> {
 mod tests {
     use qitech_framework::machine::MachineDescriptor;
 
-    use super::AquapathV1;
-    use super::AquapathV2;
+    use super::AquapathDualHeated;
+    use super::AquapathSingleHeated;
 
-    /// The variants register the same properties, are validated by `#[machine_build]`
-    /// against the V1 schema only, and share one legacy adapter, so everything below the
-    /// identification block has to stay identical.
+    /// Both variants register the same properties and `#[machine_build]` only checks the
+    /// dual-heated schema, so the schemas may differ only in `identification`.
     #[test]
-    fn variant_schemas_differ_only_in_identification() {
-        fn body(schema: &str) -> &str {
-            let start = schema
-                .find("\nmeasurements:")
-                .expect("schema has a measurements section");
-            &schema[start..]
-        }
-
-        assert_eq!(body(AquapathV1::SCHEMA), body(AquapathV2::SCHEMA));
+    fn schemas_differ_only_in_identification() {
+        let body = |schema: &'static str| schema.split_once("\nmeasurements:").unwrap().1;
+        assert_eq!(
+            body(AquapathDualHeated::SCHEMA),
+            body(AquapathSingleHeated::SCHEMA)
+        );
     }
 }
