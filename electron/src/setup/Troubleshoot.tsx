@@ -4,6 +4,7 @@ import { SectionTitle } from "@/components/SectionTitle";
 import { TouchButton } from "@/components/touch/TouchButton";
 import { ExportResultDialog } from "@/components/ExportResultDialog";
 import { mainNamespaceStore } from "@/client/mainNamespace";
+import { ethercatFramesLostHistoryStore } from "@/client/ethercatFramesLostHistory";
 import {
   rebootHmi,
   restartBackend,
@@ -73,7 +74,25 @@ export function TroubleshootPage() {
   const handleExportLogs = async () => {
     setIsExportLoading(true);
     try {
-      const result = await exportLogs();
+      const mainState = mainNamespaceStore.getState();
+      const historyStats = ethercatFramesLostHistoryStore.getState().stats;
+      const uiSnapshot = JSON.stringify(
+        {
+          capturedAtIso: new Date().toISOString(),
+          ethercatState: mainState.ethercatState?.data ?? null,
+          ethercatInterfaceDiscovery:
+            mainState.ethercatInterfaceDiscovery?.data ?? null,
+          ethercatDevices: mainState.ethercatDevices?.data ?? null,
+          ethercatFramesLost: mainState.ethercatFramesLost?.data ?? null,
+          ethercatFramesLost12hStats: historyStats,
+          machines: mainState.machines?.data ?? null,
+          isIntentionalPreop: mainState.isIntentionalPreop,
+          lastEthercatDisconnectError: mainState.lastEthercatDisconnectError,
+        },
+        null,
+        2,
+      );
+      const result = await exportLogs(uiSnapshot);
       notifyResult(result);
     } catch (error) {
       toast.error(`Failed to export Logs: ${error}`);

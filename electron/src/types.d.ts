@@ -82,7 +82,7 @@ interface TroubleshootContext {
   rebootHmi: () => Promise<{ success: boolean; error?: string }>;
   restartBackend: () => Promise<{ success: boolean; error?: string }>;
   restartBackendIntoPreop: () => Promise<{ success: boolean; error?: string }>;
-  exportLogs: () => Promise<SaveFileResult>;
+  exportLogs: (uiSnapshot?: string) => Promise<SaveFileResult>;
   getEthercatEnabled: () => Promise<{
     success: boolean;
     enabled?: boolean;

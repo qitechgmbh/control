@@ -214,6 +214,7 @@ impl Traverse {
                 }
             };
 
+            tracing::info!(?mode, enabled, "Winder traverse mode changed");
             let mut dev = self.device.borrow_mut();
             dev.set_enabled(Self::PORT, enabled);
             if !enabled {
@@ -234,6 +235,7 @@ impl Traverse {
             wanted_enabled,
             now,
         )
+        .trip_reason
     }
 
     pub fn update(&mut self, dt: Duration, spool_speed: AngularVelocity) {

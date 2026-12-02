@@ -29,7 +29,7 @@ impl Default for AxisRecoveryConfig {
             window: Duration::from_secs(60),
             debounce: Duration::from_millis(20),
             pulse_low: Duration::from_millis(20),
-            max_continuous_error: Duration::from_secs(2),
+            max_continuous_error: Duration::from_secs(4),
             re_enable_confirm_timeout: Duration::from_millis(500),
         }
     }
@@ -83,12 +83,21 @@ enum RecoveryPhase {
     WaitingReady { since: Instant },
 }
 
+/// Outcome returned by [`poll_axis_enable_recovery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AxisPollOutcome {
+    pub trip_reason: Option<&'static str>,
+    pub re_enabled: bool,
+}
+
 /// Bounded rising-edge (`0 -> 1`) re-enable controller with rolling-window circuit breaker.
 #[derive(Debug, Clone)]
 pub struct AxisEnableRecovery {
     config: AxisRecoveryConfig,
     ever_ready: bool,
     error_since: Option<Instant>,
+    unready_since: Option<Instant>,
+    last_recovered_downtime: Option<Duration>,
     phase: RecoveryPhase,
     attempts: [Option<Instant>; MAX_TRACKED_ATTEMPTS],
     attempt_cursor: usize,
@@ -100,6 +109,8 @@ impl AxisEnableRecovery {
             config,
             ever_ready: false,
             error_since: None,
+            unready_since: None,
+            last_recovered_downtime: None,
             phase: RecoveryPhase::Idle,
             attempts: [None; MAX_TRACKED_ATTEMPTS],
             attempt_cursor: 0,
@@ -114,7 +125,14 @@ impl AxisEnableRecovery {
     pub fn on_disabled(&mut self) {
         self.ever_ready = false;
         self.error_since = None;
+        self.unready_since = None;
+        self.last_recovered_downtime = None;
         self.phase = RecoveryPhase::Idle;
+    }
+
+    /// Returns the outage duration recorded when the axis transitioned back to `ready && !error`.
+    pub fn take_recovered_downtime(&mut self) -> Option<Duration> {
+        self.last_recovered_downtime.take()
     }
 
     /// Evaluates drive status and returns the next control action.
@@ -134,7 +152,7 @@ impl AxisEnableRecovery {
             if now.saturating_duration_since(since) > self.config.max_continuous_error {
                 self.phase = RecoveryPhase::Idle;
                 return AxisRecoveryAction::TripToStandby {
-                    reason: "stepper error persisted beyond 2s",
+                    reason: "stepper error persisted beyond 4s",
                 };
             }
         } else {
@@ -142,6 +160,9 @@ impl AxisEnableRecovery {
         }
 
         if input.ready && !input.error {
+            if let Some(since) = self.unready_since.take() {
+                self.last_recovered_downtime = Some(now.saturating_duration_since(since));
+            }
             self.ever_ready = true;
             self.phase = RecoveryPhase::Idle;
             return AxisRecoveryAction::None;
@@ -150,6 +171,8 @@ impl AxisEnableRecovery {
         if !self.ever_ready {
             return AxisRecoveryAction::None;
         }
+
+        self.unready_since.get_or_insert(now);
 
         if !self.config.enabled {
             return AxisRecoveryAction::TripToStandby {
@@ -244,25 +267,55 @@ pub fn poll_axis_enable_recovery(
     axis: &'static str,
     wanted_enabled: bool,
     now: Instant,
-) -> Option<&'static str> {
+) -> AxisPollOutcome {
     let Ok(input) = device.borrow().get_input(port) else {
-        return None;
+        return AxisPollOutcome::default();
     };
-    match recovery.update(wanted_enabled, (&input).into(), now) {
-        AxisRecoveryAction::None => None,
+    let recovery_input: AxisRecoveryInput = (&input).into();
+    let action = recovery.update(wanted_enabled, recovery_input, now);
+    if let Some(downtime) = recovery.take_recovered_downtime() {
+        tracing::info!(
+            axis,
+            port,
+            downtime_ms = downtime.as_millis() as u64,
+            attempts_in_window = recovery.attempts_in_window(now),
+            "Beckhoff EL70xx axis ready restored"
+        );
+    }
+
+    match action {
+        AxisRecoveryAction::None => AxisPollOutcome::default(),
         AxisRecoveryAction::SetEnabled(enabled) => {
             device.borrow_mut().set_enabled(port, enabled);
+            let attempts_in_window = recovery.attempts_in_window(now);
             if enabled {
-                tracing::info!(axis, "Re-enabling Beckhoff EL70xx axis via rising edge");
+                tracing::info!(
+                    axis,
+                    port,
+                    attempts_in_window,
+                    ready_to_enable = recovery_input.ready_to_enable,
+                    "Re-enabling Beckhoff EL70xx axis via rising edge"
+                );
             } else {
                 tracing::warn!(
                     axis,
+                    port,
+                    attempts_in_window,
+                    ready_to_enable = recovery_input.ready_to_enable,
+                    ready = recovery_input.ready,
+                    error = recovery_input.error,
                     "Pulsing Beckhoff EL70xx enable low before rising-edge recovery"
                 );
             }
-            None
+            AxisPollOutcome {
+                trip_reason: None,
+                re_enabled: enabled,
+            }
         }
-        AxisRecoveryAction::TripToStandby { reason } => Some(reason),
+        AxisRecoveryAction::TripToStandby { reason } => AxisPollOutcome {
+            trip_reason: Some(reason),
+            re_enabled: false,
+        },
     }
 }
 
@@ -379,11 +432,16 @@ mod tests {
             AxisRecoveryAction::SetEnabled(true)
         );
 
-        // Drive becomes ready -> cycle completes cleanly
+        // Drive becomes ready -> cycle completes cleanly and records downtime
         assert_eq!(
             recovery.update(true, ready_input(), t3 + Duration::from_millis(5)),
             AxisRecoveryAction::None
         );
+        assert_eq!(
+            recovery.take_recovered_downtime(),
+            Some(Duration::from_millis(45))
+        );
+        assert_eq!(recovery.take_recovered_downtime(), None);
         assert_eq!(
             recovery.attempts_in_window(t3 + Duration::from_millis(5)),
             1
@@ -453,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn continuous_error_beyond_two_seconds_trips_to_standby() {
+    fn continuous_error_beyond_four_seconds_trips_to_standby() {
         let mut recovery = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
 
@@ -466,12 +524,18 @@ mod tests {
             AxisRecoveryAction::None
         );
         assert_eq!(
-            recovery.update(true, error_input(), t0 + Duration::from_millis(2000)),
+            recovery.update(true, error_input(), t0 + Duration::from_millis(3500)),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            recovery.update(true, error_input(), t0 + Duration::from_millis(4000)),
             AxisRecoveryAction::None
         );
         assert!(matches!(
-            recovery.update(true, error_input(), t0 + Duration::from_millis(2011)),
-            AxisRecoveryAction::TripToStandby { .. }
+            recovery.update(true, error_input(), t0 + Duration::from_millis(4011)),
+            AxisRecoveryAction::TripToStandby {
+                reason: "stepper error persisted beyond 4s"
+            }
         ));
     }
 

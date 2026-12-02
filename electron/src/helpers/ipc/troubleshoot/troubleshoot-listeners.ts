@@ -1,5 +1,5 @@
 import { ipcMain, dialog } from "electron";
-import { spawn, exec, ChildProcess } from "child_process";
+import { spawn, exec } from "child_process";
 import {
   TROUBLESHOOT_REBOOT_HMI,
   TROUBLESHOOT_RESTART_BACKEND,
@@ -10,9 +10,13 @@ import {
 } from "./troubleshoot-channels";
 import { getRemovableVolumeRoot } from "../export/removable-media";
 import { SaveFileResult } from "../export/export-channels";
+import { environmentInfo } from "../environment/environment-listeners";
+import {
+  collectDiagnosticBundle,
+  resolvePreferredExportPath,
+} from "./diagnostic-bundle";
 
 import fs from "fs";
-import path from "path";
 
 export function addTroubleshootEventListeners() {
   ipcMain.handle(TROUBLESHOOT_REBOOT_HMI, async () => {
@@ -149,52 +153,51 @@ export function addTroubleshootEventListeners() {
     },
   );
 
-  ipcMain.handle(TROUBLESHOOT_EXPORT_LOGS, async () => {
-    try {
-      const now = new Date();
-      const datePart = now.toISOString().split("T")[0]; // YYYY-MM-DD
-      const timePart = now.toTimeString().split(" ")[0].replace(/:/g, "-"); // HH-mm-ss
-      const fileName = `journal_${datePart}_${timePart}.log`;
+  ipcMain.handle(
+    TROUBLESHOOT_EXPORT_LOGS,
+    async (_event, uiSnapshot?: string): Promise<SaveFileResult> => {
+      try {
+        const now = new Date();
+        const defaultPath = resolvePreferredExportPath(now);
 
-      // 1. Open a Save Dialog so the user can choose the location
-      const { canceled, filePath } = await dialog.showSaveDialog({
-        title: "Export System Logs",
-        defaultPath: fileName,
-        filters: [{ name: "Log Files", extensions: ["log"] }],
-      });
-
-      if (canceled || !filePath) {
-        return { success: false, error: "Export cancelled by user" };
-      }
-
-      // Wrap the exec in a typed Promise to match the backend restart pattern
-      return await new Promise<SaveFileResult>((resolve) => {
-        // Note: journalctl -xb usually requires sudo or journal group membership
-        exec(`journalctl -xb > "${filePath}"`, (error, stdout, stderr) => {
-          if (error) {
-            console.error("Exec error:", error);
-            resolve({
-              success: false,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return;
-          }
-
-          const mountPath = getRemovableVolumeRoot(filePath);
-          resolve({
-            success: true,
-            filePath,
-            isRemovable: mountPath !== null,
-            mountPath: mountPath ?? undefined,
-          });
+        const { canceled, filePath } = await dialog.showSaveDialog({
+          title: "Export Diagnostic Bundle",
+          defaultPath,
+          filters: [{ name: "Log Files", extensions: ["log"] }],
         });
-      });
-    } catch (error) {
-      console.error("Failed to export logs: ", error);
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  });
+
+        if (canceled || !filePath) {
+          return { success: false, error: "Export cancelled by user" };
+        }
+
+        const bundle = await collectDiagnosticBundle({
+          uiSnapshot,
+          now,
+          environmentInfo,
+        });
+
+        const fd = fs.openSync(filePath, "w");
+        try {
+          fs.writeFileSync(fd, bundle, "utf8");
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+
+        const mountPath = getRemovableVolumeRoot(filePath);
+        return {
+          success: true,
+          filePath,
+          isRemovable: mountPath !== null,
+          mountPath: mountPath ?? undefined,
+        };
+      } catch (error) {
+        console.error("Failed to export logs: ", error);
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
 }

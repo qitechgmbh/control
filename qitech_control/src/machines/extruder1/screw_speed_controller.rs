@@ -82,11 +82,17 @@ impl InverterStatusProperties {
         self.forward_running.set(status.forward_running);
         self.reverse_running.set(status.reverse_running);
         self.up_to_frequency.set(status.su);
-        self.overload_warning.set(status.ol);
+        if self.overload_warning.set(status.ol) && status.ol {
+            tracing::warn!("Mitsubishi CS80 inverter overload warning (OL) active");
+        }
         self.no_function.set(status.no_function);
         self.output_frequency_detection.set(status.fu);
-        self.abc_fault.set(status.abc_);
-        self.fault_occurence.set(status.fault_occurence);
+        if self.abc_fault.set(status.abc_) && status.abc_ {
+            tracing::error!("Mitsubishi CS80 inverter alarm output (ABC fault) active");
+        }
+        if self.fault_occurence.set(status.fault_occurence) && status.fault_occurence {
+            tracing::error!("Mitsubishi CS80 inverter fault occurrence active");
+        }
     }
 }
 
@@ -454,6 +460,11 @@ impl ScrewSpeedController {
             && self.nozzle_pressure_limit_enabled.get()
             && self.motor_on
         {
+            tracing::warn!(
+                measured_bar = measured_pressure.get::<bar>(),
+                limit_bar = self.nozzle_pressure_limit.get().get::<bar>(),
+                "Extruder nozzle pressure limit reached; stopping screw motor"
+            );
             self.turn_motor_off();
             self.last_update = now;
             return;

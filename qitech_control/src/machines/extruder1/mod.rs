@@ -476,10 +476,12 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
 
     /// Command entry point for a mode transition.
     pub fn set_mode(&mut self, mode: Mode) -> ActResult {
-        if self.mode.get() == mode {
+        let previous_mode = self.mode.get();
+        if previous_mode == mode {
             return Ok(());
         }
 
+        tracing::info!(from = ?previous_mode, to = ?mode, "Extruder mode changed");
         match mode {
             Mode::Standby => {
                 // Cloned so the relais stay borrowable while `self` is mutated.

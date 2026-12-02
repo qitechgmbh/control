@@ -60,6 +60,7 @@ pub struct WinderV1<const VARIANT: usize> {
     // --- state ---
     pub(super) mode: StateProperty<Mode>,
     pub(super) spool_automatic_action: SpoolAutomaticAction,
+    pub(super) degraded_active: bool,
 
     // --- subscriptions ---
     pub(super) laser_subscription: Option<LaserSubscription>,
@@ -85,21 +86,15 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
-        if let Err(kind) = self.tension_arm.update() {
-            return Err(ActError {
-                kind,
-                impact: ActErrorImpact::Degraded,
-            });
-        };
+        let mut degraded_error = self.tension_arm.update().err();
 
         self.spool.update(dt, &self.puller, &self.tension_arm);
 
-        if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref()) {
-            return Err(ActError {
-                kind,
-                impact: ActErrorImpact::Degraded,
-            });
-        };
+        if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref())
+            && degraded_error.is_none()
+        {
+            degraded_error = Some(kind);
+        }
 
         self.traverse.update(dt, self.spool.velocity.get());
 
@@ -122,6 +117,23 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
         }
 
         self.check_spool_automatic_action();
+
+        if let Some(kind) = degraded_error {
+            if !self.degraded_active {
+                self.degraded_active = true;
+                tracing::warn!(
+                    error = ?kind,
+                    "Winder entered degraded state during cyclic update"
+                );
+            }
+            return Err(ActError {
+                kind,
+                impact: ActErrorImpact::Degraded,
+            });
+        } else if self.degraded_active {
+            self.degraded_active = false;
+            tracing::info!("Winder recovered from degraded state");
+        }
 
         Ok(())
     }
@@ -163,7 +175,10 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
     }
 
     fn set_mode(&mut self, mode: Mode) -> ActResult {
-        self.mode.set(mode);
+        let previous_mode = self.mode.get();
+        if self.mode.set(mode) {
+            tracing::info!(from = ?previous_mode, to = ?mode, "Winder mode changed");
+        }
         self.spool.set_mode(mode.into());
         self.puller.set_mode(mode.into());
 

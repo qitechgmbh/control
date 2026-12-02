@@ -132,6 +132,7 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
                     .default(AutomaticActionSpoolAction::NoAction)
                     .build()?,
             },
+            degraded_active: false,
             laser_subscription: None,
         })
     }

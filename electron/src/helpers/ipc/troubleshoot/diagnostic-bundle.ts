@@ -1,0 +1,564 @@
+import { execFile } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+export type DiagnosticEnvironmentInfo = {
+  qitechOs?: boolean;
+  qitechOsGitTimestamp?: Date | string;
+  qitechOsGitCommit?: string;
+  qitechOsGitAbbreviation?: string;
+  qitechOsGitUrl?: string;
+};
+
+export type UsbDiscoveryDeps = {
+  platform?: NodeJS.Platform;
+  username?: string;
+  readdirSync?: (dir: string) => string[];
+  statSync?: (target: string) => { isDirectory(): boolean };
+  accessSync?: (target: string, mode?: number) => void;
+};
+
+export type CommandRunner = (
+  command: string,
+  args: string[],
+  options?: { timeoutMs?: number; maxBufferBytes?: number },
+) => Promise<{ ok: boolean; output: string; error?: string }>;
+
+export type CollectDiagnosticBundleOptions = {
+  uiSnapshot?: string;
+  now?: Date;
+  environmentInfo?: DiagnosticEnvironmentInfo;
+  runCommand?: CommandRunner;
+  readFile?: (filePath: string) => string | null;
+  listDir?: (dirPath: string) => string[];
+  platform?: NodeJS.Platform;
+};
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const JOURNAL_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const JOURNAL_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
+const REMOVABLE_MOUNT_PATTERNS = [
+  /^(\/run\/media\/[^/]+\/[^/]+)(\/|$)/,
+  /^(\/media\/[^/]+\/[^/]+)(\/|$)/,
+  /^(\/media\/[^/]+)(\/|$)/,
+];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function formatDiagnosticFilename(now: Date = new Date()): string {
+  const yyyy = now.getFullYear();
+  const mm = pad2(now.getMonth() + 1);
+  const dd = pad2(now.getDate());
+  const hh = pad2(now.getHours());
+  const min = pad2(now.getMinutes());
+  const ss = pad2(now.getSeconds());
+  return `qitech_diagnostics_${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.log`;
+}
+
+export function sanitizeGitUrl(url?: string): string | undefined {
+  if (!url) return url;
+  return url.replace(/:\/\/[^/@\s]*@/, "://");
+}
+
+export function sanitizeSensitiveText(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      const sanitizedUrl = line.replace(/:\/\/[^/@\s]*@/g, "://");
+      const eqIdx = sanitizedUrl.indexOf("=");
+      if (eqIdx > 0) {
+        const key = sanitizedUrl.slice(0, eqIdx).trim();
+        if (
+          /(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH)/i.test(key)
+        ) {
+          return `${key}=<REDACTED>`;
+        }
+      }
+      return sanitizedUrl;
+    })
+    .join("\n");
+}
+
+function isRecognizedLinuxMount(candidate: string): boolean {
+  return REMOVABLE_MOUNT_PATTERNS.some((pattern) => pattern.test(candidate));
+}
+
+function isWritableDirectory(
+  candidate: string,
+  statSync: (target: string) => { isDirectory(): boolean },
+  accessSync: (target: string, mode?: number) => void,
+): boolean {
+  try {
+    if (!statSync(candidate).isDirectory()) {
+      return false;
+    }
+    accessSync(candidate, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReaddir(
+  dir: string,
+  readdirSync: (target: string) => string[],
+): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((entry) => entry && !entry.startsWith("."))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Finds the first writable mounted USB drive directory on Linux (preferring
+ * `/run/media/<user>/<label>` and `/media/<user>/<label>`).
+ */
+export function findMountedUsbDirectory(
+  deps: UsbDiscoveryDeps = {},
+): string | null {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "linux") {
+    return null;
+  }
+
+  const readdirSync = deps.readdirSync ?? ((d) => fs.readdirSync(d));
+  const statSync = deps.statSync ?? ((t) => fs.statSync(t));
+  const accessSync = deps.accessSync ?? ((t, m) => fs.accessSync(t, m));
+
+  let username = deps.username;
+  if (!username) {
+    try {
+      username = os.userInfo().username;
+    } catch {
+      username = process.env.USER ?? "qitech";
+    }
+  }
+
+  const singleLevelParents = Array.from(
+    new Set(
+      [
+        username ? `/run/media/${username}` : null,
+        "/run/media/qitech",
+        username ? `/media/${username}` : null,
+        "/media/qitech",
+      ].filter((p): p is string => Boolean(p)),
+    ),
+  );
+
+  for (const parent of singleLevelParents) {
+    for (const entry of safeReaddir(parent, readdirSync)) {
+      const candidate = path.posix.join(parent, entry);
+      if (
+        isRecognizedLinuxMount(candidate) &&
+        isWritableDirectory(candidate, statSync, accessSync)
+      ) {
+        return candidate;
+      }
+    }
+  }
+
+  for (const twoLevelRoot of ["/run/media", "/media"]) {
+    for (const userDir of safeReaddir(twoLevelRoot, readdirSync)) {
+      const userPath = path.posix.join(twoLevelRoot, userDir);
+      const children = safeReaddir(userPath, readdirSync);
+      for (const child of children) {
+        const candidate = path.posix.join(userPath, child);
+        if (
+          isRecognizedLinuxMount(candidate) &&
+          isWritableDirectory(candidate, statSync, accessSync)
+        ) {
+          return candidate;
+        }
+      }
+      if (
+        twoLevelRoot === "/media" &&
+        children.length === 0 &&
+        userDir !== "qitech" &&
+        userDir !== username &&
+        isRecognizedLinuxMount(userPath) &&
+        isWritableDirectory(userPath, statSync, accessSync)
+      ) {
+        return userPath;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function resolvePreferredExportPath(
+  now: Date = new Date(),
+  deps: UsbDiscoveryDeps = {},
+): string {
+  const fileName = formatDiagnosticFilename(now);
+  const usbDir = findMountedUsbDirectory(deps);
+  if (usbDir) {
+    return path.posix.join(usbDir, fileName);
+  }
+  return fileName;
+}
+
+export const defaultCommandRunner: CommandRunner = (
+  command,
+  args,
+  options = {},
+) => {
+  const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBuffer = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      {
+        encoding: "utf8",
+        timeout,
+        maxBuffer,
+      },
+      (error, stdout, stderr) => {
+        const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
+        if (error) {
+          resolve({
+            ok: false,
+            output: combined,
+            error: error.message,
+          });
+          return;
+        }
+        resolve({
+          ok: true,
+          output: combined,
+        });
+      },
+    );
+  });
+};
+
+function defaultReadFile(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
+function defaultListDir(dirPath: string): string[] {
+  try {
+    return fs.readdirSync(dirPath).sort();
+  } catch {
+    return [];
+  }
+}
+
+function formatSection(title: string, body: string): string {
+  const bar = "=".repeat(80);
+  return `${bar}\n${title}\n${bar}\n${body.trim() || "(empty)"}\n`;
+}
+
+function formatSubBlock(label: string, content: string): string {
+  return `--- ${label} ---\n${content.trim() || "(empty)"}\n`;
+}
+
+async function runOrDescribe(
+  runCommand: CommandRunner,
+  command: string,
+  args: string[],
+  options?: { timeoutMs?: number; maxBufferBytes?: number },
+): Promise<string> {
+  const res = await runCommand(command, args, options);
+  if (res.ok) {
+    return res.output || "(no output)";
+  }
+  const errLine = `[command failed: ${command} ${args.join(" ")} -> ${res.error ?? "unknown error"}]`;
+  return res.output ? `${errLine}\n${res.output}` : errLine;
+}
+
+async function runJournalctlWithFallback(
+  runCommand: CommandRunner,
+  args: string[],
+  options?: { timeoutMs?: number; maxBufferBytes?: number },
+): Promise<string> {
+  const sudoRes = await runCommand("sudo", ["journalctl", ...args], options);
+  if (sudoRes.ok) {
+    return sudoRes.output || "(no journal entries)";
+  }
+  const directRes = await runCommand("journalctl", args, options);
+  if (directRes.ok) {
+    return directRes.output || "(no journal entries)";
+  }
+  const parts = [
+    `[sudo journalctl ${args.join(" ")} failed: ${sudoRes.error ?? "unknown error"}]`,
+    sudoRes.output,
+    `[journalctl ${args.join(" ")} failed: ${directRes.error ?? "unknown error"}]`,
+    directRes.output,
+  ].filter(Boolean);
+  return parts.join("\n");
+}
+
+function collectSysClassNetStats(
+  listDir: (dirPath: string) => string[],
+  readFile: (filePath: string) => string | null,
+): string {
+  const ifaces = listDir("/sys/class/net").filter((name) => name !== "lo");
+  if (ifaces.length === 0) {
+    return "(no non-loopback interfaces found under /sys/class/net)";
+  }
+
+  const statKeys = [
+    "rx_packets",
+    "tx_packets",
+    "rx_errors",
+    "tx_errors",
+    "rx_dropped",
+    "tx_dropped",
+    "rx_crc_errors",
+    "rx_frame_errors",
+    "rx_fifo_errors",
+    "rx_missed_errors",
+    "tx_carrier_errors",
+  ];
+
+  const blocks: string[] = [];
+  for (const iface of ifaces) {
+    const base = `/sys/class/net/${iface}`;
+    const operstate = readFile(`${base}/operstate`) ?? "n/a";
+    const carrier = readFile(`${base}/carrier`) ?? "n/a";
+    const carrierChanges = readFile(`${base}/carrier_changes`) ?? "n/a";
+    const speed = readFile(`${base}/speed`) ?? "n/a";
+    const duplex = readFile(`${base}/duplex`) ?? "n/a";
+    const mtu = readFile(`${base}/mtu`) ?? "n/a";
+
+    const counters = statKeys
+      .map((key) => `${key}=${readFile(`${base}/statistics/${key}`) ?? "n/a"}`)
+      .join(" ");
+
+    blocks.push(
+      `${iface}: operstate=${operstate} carrier=${carrier} carrier_changes=${carrierChanges} speed=${speed} duplex=${duplex} mtu=${mtu}\n  ${counters}`,
+    );
+  }
+  return blocks.join("\n");
+}
+
+export async function collectDiagnosticBundle(
+  options: CollectDiagnosticBundleOptions = {},
+): Promise<string> {
+  const now = options.now ?? new Date();
+  const runCommand = options.runCommand ?? defaultCommandRunner;
+  const readFile = options.readFile ?? defaultReadFile;
+  const listDir = options.listDir ?? defaultListDir;
+  const platform = options.platform ?? process.platform;
+  const envInfo = options.environmentInfo;
+
+  const sections: string[] = [];
+
+  // Section 0: Control Version, Host Metadata & Live UI Snapshot
+  const envSummary = {
+    exportedAtIso: now.toISOString(),
+    exportedAtLocal: now.toString(),
+    hostname: os.hostname(),
+    platform,
+    arch: process.arch,
+    nodeVersion: process.version,
+    qitechOs: envInfo?.qitechOs ?? false,
+    qitechOsGitAbbreviation: envInfo?.qitechOsGitAbbreviation ?? null,
+    qitechOsGitCommit: envInfo?.qitechOsGitCommit ?? null,
+    qitechOsGitTimestamp: envInfo?.qitechOsGitTimestamp
+      ? envInfo.qitechOsGitTimestamp instanceof Date
+        ? envInfo.qitechOsGitTimestamp.toISOString()
+        : String(envInfo.qitechOsGitTimestamp)
+      : null,
+    qitechOsGitUrl: sanitizeGitUrl(envInfo?.qitechOsGitUrl) ?? null,
+  };
+
+  const section0Parts = [
+    formatSubBlock("Export & Build Info", JSON.stringify(envSummary, null, 2)),
+    formatSubBlock(
+      "Live UI EtherCAT & Machine Snapshot",
+      options.uiSnapshot ?? "(not provided)",
+    ),
+  ];
+  sections.push(
+    formatSection(
+      "SECTION 0: CONTROL VERSION & LIVE UI SNAPSHOT",
+      section0Parts.join("\n"),
+    ),
+  );
+
+  // Section 1: Host Hardware, OS, Kernel & CPU
+  const [unameOut, lscpuOut, freeOut, uptimeOut, dfOut, lspciOut] =
+    await Promise.all([
+      runOrDescribe(runCommand, "uname", ["-a"]),
+      runOrDescribe(runCommand, "lscpu", []),
+      runOrDescribe(runCommand, "free", ["-h"]),
+      runOrDescribe(runCommand, "uptime", []),
+      runOrDescribe(runCommand, "df", ["-h"]),
+      runOrDescribe(runCommand, "lspci", ["-nnk"]),
+    ]);
+
+  const nixosVersion =
+    readFile("/run/current-system/nixos-version") ?? "(not available)";
+  const osRelease = readFile("/etc/os-release") ?? "(not available)";
+  const procCmdline = readFile("/proc/cmdline") ?? "(not available)";
+  const cpusetEffective =
+    readFile("/sys/fs/cgroup/cpuset.cpus.effective") ?? "(not available)";
+
+  const section1Parts = [
+    formatSubBlock("uname -a", unameOut),
+    formatSubBlock("/run/current-system/nixos-version", nixosVersion),
+    formatSubBlock("/etc/os-release", osRelease),
+    formatSubBlock("/proc/cmdline", procCmdline),
+    formatSubBlock("/sys/fs/cgroup/cpuset.cpus.effective", cpusetEffective),
+    formatSubBlock("uptime", uptimeOut),
+    formatSubBlock("free -h", freeOut),
+    formatSubBlock("df -h", dfOut),
+    formatSubBlock("lscpu", lscpuOut),
+    formatSubBlock("lspci -nnk", lspciOut),
+  ];
+  sections.push(
+    formatSection(
+      "SECTION 1: HOST HARDWARE, OS, KERNEL & CPU",
+      section1Parts.join("\n"),
+    ),
+  );
+
+  // Section 2: Network Interfaces, Link & NIC Error Counters
+  const ipLinkOut = await runOrDescribe(runCommand, "ip", [
+    "-d",
+    "-s",
+    "-s",
+    "link",
+  ]);
+  const sysNetStats = collectSysClassNetStats(listDir, readFile);
+  const procInterrupts = readFile("/proc/interrupts") ?? "(not available)";
+
+  const nonLoopbackIfaces = listDir("/sys/class/net").filter(
+    (name) => name !== "lo",
+  );
+  const ethtoolBlocks: string[] = [];
+  for (const iface of nonLoopbackIfaces) {
+    const [drv, stats] = await Promise.all([
+      runOrDescribe(runCommand, "ethtool", ["-i", iface]),
+      runOrDescribe(runCommand, "ethtool", ["-S", iface]),
+    ]);
+    ethtoolBlocks.push(formatSubBlock(`ethtool -i ${iface}`, drv));
+    ethtoolBlocks.push(formatSubBlock(`ethtool -S ${iface}`, stats));
+  }
+
+  const section2Parts = [
+    formatSubBlock("ip -d -s -s link", ipLinkOut),
+    formatSubBlock("/sys/class/net statistics", sysNetStats),
+    ...ethtoolBlocks,
+    formatSubBlock("/proc/interrupts", procInterrupts),
+  ];
+  sections.push(
+    formatSection(
+      "SECTION 2: NETWORK INTERFACES, LINK & NIC ERROR COUNTERS",
+      section2Parts.join("\n"),
+    ),
+  );
+
+  // Section 3: Service Status & Environment
+  const [svcStatus, svcShow, svcEnv] = await Promise.all([
+    runOrDescribe(runCommand, "sudo", [
+      "systemctl",
+      "status",
+      "qitech-control-server",
+      "--no-pager",
+      "-l",
+    ]),
+    runOrDescribe(runCommand, "sudo", [
+      "systemctl",
+      "show",
+      "qitech-control-server",
+      "-p",
+      "ActiveState,SubState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,NRestarts,CPUAffinity,CPUSchedulingPolicy,CPUSchedulingPriority,LimitMEMLOCK,Environment",
+    ]),
+    runOrDescribe(runCommand, "sudo", ["systemctl", "show-environment"]),
+  ]);
+
+  const section3Parts = [
+    formatSubBlock("systemctl status qitech-control-server", svcStatus),
+    formatSubBlock(
+      "systemctl show qitech-control-server",
+      sanitizeSensitiveText(svcShow),
+    ),
+    formatSubBlock("systemctl show-environment", sanitizeSensitiveText(svcEnv)),
+  ];
+  sections.push(
+    formatSection(
+      "SECTION 3: SERVICE STATUS & ENVIRONMENT (qitech-control-server)",
+      section3Parts.join("\n"),
+    ),
+  );
+
+  // Section 4: Kernel Logs (current boot)
+  const kernelLogs = await runJournalctlWithFallback(
+    runCommand,
+    ["-k", "-b", "--no-pager", "-o", "short-iso-precise"],
+    {
+      timeoutMs: JOURNAL_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
+  sections.push(
+    formatSection("SECTION 4: KERNEL LOGS (journalctl -k -b)", kernelLogs),
+  );
+
+  // Section 5: Full Current Boot Backend Service Logs
+  const backendLogs = await runJournalctlWithFallback(
+    runCommand,
+    [
+      "-u",
+      "qitech-control-server",
+      "-b",
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
+    {
+      timeoutMs: JOURNAL_TIMEOUT_MS,
+      maxBufferBytes: JOURNAL_MAX_BUFFER_BYTES,
+    },
+  );
+  sections.push(
+    formatSection(
+      "SECTION 5: FULL BACKEND SERVICE LOGS (journalctl -u qitech-control-server -b)",
+      backendLogs,
+    ),
+  );
+
+  // Section 6: Previous Boot Backend Service Tail
+  const prevBootLogs = await runJournalctlWithFallback(
+    runCommand,
+    [
+      "-u",
+      "qitech-control-server",
+      "-b",
+      "-1",
+      "-n",
+      "1000",
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
+    {
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
+  sections.push(
+    formatSection(
+      "SECTION 6: PREVIOUS BOOT BACKEND LOGS TAIL (journalctl -u qitech-control-server -b -1 -n 1000)",
+      prevBootLogs,
+    ),
+  );
+
+  return sections.join("\n");
+}

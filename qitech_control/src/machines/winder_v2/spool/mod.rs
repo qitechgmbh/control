@@ -106,6 +106,7 @@ impl Spool {
                 Mode::Wind => (true, true),
             };
 
+            tracing::info!(?mode, dev_enabled, sc_enabled, "Winder spool mode changed");
             self.device
                 .borrow_mut()
                 .set_enabled(Self::PORT, dev_enabled);
@@ -126,6 +127,7 @@ impl Spool {
             wanted_enabled,
             now,
         )
+        .trip_reason
     }
 
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {

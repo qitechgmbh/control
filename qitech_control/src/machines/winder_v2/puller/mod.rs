@@ -112,6 +112,7 @@ impl Puller {
                 Mode::Hold | Mode::Pull => true,
             };
 
+            tracing::info!(?mode, enabled, "Winder puller mode changed");
             self.device.borrow_mut().set_enabled(Self::PORT, enabled);
             if !enabled {
                 self.recovery.on_disabled();
@@ -121,14 +122,21 @@ impl Puller {
 
     pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
         let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
-        poll_axis_enable_recovery(
+        let outcome = poll_axis_enable_recovery(
             &mut self.recovery,
             &self.device,
             Self::PORT,
             "puller",
             wanted_enabled,
             now,
-        )
+        );
+        if outcome.re_enabled {
+            let _ = self.acceleration_controller.reset(Velocity::ZERO);
+            tracing::info!(
+                "Reset puller S-curve velocity ramp to zero after stepper rising-edge re-enable"
+            );
+        }
+        outcome.trip_reason
     }
 
     pub fn update(

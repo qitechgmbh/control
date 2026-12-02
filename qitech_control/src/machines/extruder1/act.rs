@@ -58,6 +58,9 @@ impl<const VARIANT: usize> Machine for Extruder<VARIANT> {
             // The screw controller drops out of Extrude on its own (pressure limit, or a stop
             // request), so fall back to Heat when it reports the motor is off.
             if self.mode() == Mode::Extrude && !self.screw_speed_controller.get_motor_enabled() {
+                tracing::warn!(
+                    "Extruder screw motor disabled while in Extrude mode; falling back to Heat"
+                );
                 self.screw_speed_controller.turn_motor_off();
                 self.screw_speed_controller.reset_pid();
                 self.set_mode_internal(Mode::Heat);

@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import {
+  collectDiagnosticBundle,
+  formatDiagnosticFilename,
+  resolvePreferredExportPath,
+  sanitizeGitUrl,
+  sanitizeSensitiveText,
+} from "@/helpers/ipc/troubleshoot/diagnostic-bundle";
+
+describe("diagnostic-bundle", () => {
+  it("formats local timestamped diagnostic bundle filenames", () => {
+    const dt = new Date(2026, 11, 2, 9, 5, 7);
+    expect(formatDiagnosticFilename(dt)).toBe(
+      "qitech_diagnostics_2026-12-02_09-05-07.log",
+    );
+  });
+
+  it("prefers a mounted writable USB drive under /run/media/qitech on Linux", () => {
+    const dt = new Date(2026, 11, 2, 14, 30, 0);
+    const tree: Record<string, string[]> = {
+      "/run/media/qitech": ["QITECH_USB"],
+    };
+
+    const resolved = resolvePreferredExportPath(dt, {
+      platform: "linux",
+      username: "qitech",
+      readdirSync: (dir) => tree[dir] ?? [],
+      statSync: (target) => ({
+        isDirectory: () => target === "/run/media/qitech/QITECH_USB",
+      }),
+      accessSync: () => undefined,
+    });
+
+    expect(resolved).toBe(
+      "/run/media/qitech/QITECH_USB/qitech_diagnostics_2026-12-02_14-30-00.log",
+    );
+  });
+
+  it("falls back to bare filename when no writable USB drive is mounted", () => {
+    const dt = new Date(2026, 11, 2, 14, 30, 0);
+    const resolved = resolvePreferredExportPath(dt, {
+      platform: "linux",
+      username: "qitech",
+      readdirSync: () => [],
+      statSync: () => ({ isDirectory: () => false }),
+      accessSync: () => {
+        throw new Error("EACCES");
+      },
+    });
+
+    expect(resolved).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
+  });
+
+  it("sanitizes credentials in git URLs and secret environment variables", () => {
+    expect(
+      sanitizeGitUrl("https://ghp_secret123@github.com/qitech/control"),
+    ).toBe("https://github.com/qitech/control");
+
+    const raw = [
+      "ETHERCAT_ENABLED=true",
+      "GITHUB_TOKEN=ghp_supersecret",
+      "QITECH_OS_GIT_URL=https://user:pass@github.com/qitechgmbh/control.git",
+      "API_KEY=12345",
+    ].join("\n");
+
+    const clean = sanitizeSensitiveText(raw);
+    expect(clean).toContain("ETHERCAT_ENABLED=true");
+    expect(clean).toContain("GITHUB_TOKEN=<REDACTED>");
+    expect(clean).toContain(
+      "QITECH_OS_GIT_URL=https://github.com/qitechgmbh/control.git",
+    );
+    expect(clean).toContain("API_KEY=<REDACTED>");
+    expect(clean).not.toContain("ghp_supersecret");
+    expect(clean).not.toContain("user:pass");
+  });
+
+  it("assembles all diagnostic sections and falls back cleanly on command failures", async () => {
+    const calls: string[] = [];
+    const bundle = await collectDiagnosticBundle({
+      now: new Date("2026-12-02T10:00:00.000Z"),
+      platform: "linux",
+      uiSnapshot: JSON.stringify({ ethercatState: { State: "Op" } }),
+      environmentInfo: {
+        qitechOs: true,
+        qitechOsGitAbbreviation: "test-ethercat-robustness",
+        qitechOsGitCommit: "abcdef123456",
+        qitechOsGitUrl: "https://token@github.com/qitechgmbh/control.git",
+      },
+      listDir: (dir) => (dir === "/sys/class/net" ? ["lo", "enp2s0"] : []),
+      readFile: (file) => {
+        if (file === "/run/current-system/nixos-version") return "24.11.test";
+        if (file === "/sys/class/net/enp2s0/operstate") return "up";
+        if (file === "/sys/class/net/enp2s0/statistics/rx_crc_errors")
+          return "3";
+        return null;
+      },
+      runCommand: async (command, args) => {
+        calls.push(`${command} ${args.join(" ")}`);
+        if (
+          command === "sudo" &&
+          args[0] === "journalctl" &&
+          args.includes("-k")
+        ) {
+          return {
+            ok: true,
+            output: "2026-12-02T09:59:00 kernel: r8169 link up",
+          };
+        }
+        if (
+          command === "sudo" &&
+          args[0] === "journalctl" &&
+          args.includes("-b")
+        ) {
+          return {
+            ok: true,
+            output:
+              "2026-12-02T09:59:01 qitech-control-server: EtherCAT master reached all-OP",
+          };
+        }
+        if (command === "sudo" && args[1] === "show-environment") {
+          return {
+            ok: true,
+            output: "ETHERCAT_ENABLED=true\nSECRET_TOKEN=leakme",
+          };
+        }
+        if (command === "ethtool") {
+          return { ok: false, output: "", error: "ENOENT" };
+        }
+        return { ok: true, output: `mock:${command}` };
+      },
+    });
+
+    expect(bundle).toContain("SECTION 0: CONTROL VERSION & LIVE UI SNAPSHOT");
+    expect(bundle).toContain("SECTION 1: HOST HARDWARE, OS, KERNEL & CPU");
+    expect(bundle).toContain(
+      "SECTION 2: NETWORK INTERFACES, LINK & NIC ERROR COUNTERS",
+    );
+    expect(bundle).toContain("SECTION 3: SERVICE STATUS & ENVIRONMENT");
+    expect(bundle).toContain("SECTION 4: KERNEL LOGS");
+    expect(bundle).toContain("SECTION 5: FULL BACKEND SERVICE LOGS");
+    expect(bundle).toContain("SECTION 6: PREVIOUS BOOT BACKEND LOGS TAIL");
+    expect(bundle).toContain("https://github.com/qitechgmbh/control.git");
+    expect(bundle).not.toContain("token@");
+    expect(bundle).toContain("SECRET_TOKEN=<REDACTED>");
+    expect(bundle).not.toContain("leakme");
+    expect(bundle).toContain("enp2s0: operstate=up");
+    expect(bundle).toContain("rx_crc_errors=3");
+    expect(bundle).toContain("EtherCAT master reached all-OP");
+    expect(
+      calls.some((c) =>
+        c.startsWith("sudo journalctl -u qitech-control-server -b"),
+      ),
+    ).toBe(true);
+  });
+});
