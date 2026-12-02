@@ -15,18 +15,13 @@ import { TroubleshootPage } from "@/setup/Troubleshoot";
 import { UpdateExecutePage } from "@/setup/UpdateExecutePage";
 
 import { Winder2Page } from "@/machines/winder/winder2/Winder2Page";
+import { winder2, winder2_spool_7031 } from "@/machines/properties";
 import { Winder2ControlPage } from "@/machines/winder/winder2/Winder2ControlPage";
 import { Winder2ManualPage } from "@/machines/winder/winder2/Winder2Manual";
 import { Winder2SettingPage } from "@/machines/winder/winder2/Winder2Settings";
 import { Winder2GraphsPage } from "@/machines/winder/winder2/Winder2Graphs";
 import { Winder2PresetsPage } from "@/machines/winder/winder2/Winder2PresetsPage";
 
-import { Winder2_7031Page } from "@/machines/winder/winder2_7031/Winder2Page";
-import { Winder2_7031ControlPage } from "@/machines/winder/winder2_7031/Winder2_7031_ControlPage";
-import { Winder2_7031ManualPage } from "@/machines/winder/winder2_7031/Winder2_7031_Manual";
-import { Winder2_7031SettingPage } from "@/machines/winder/winder2_7031/Winder2_7031_Settings";
-import { Winder2_7031GraphsPage } from "@/machines/winder/winder2_7031/Winder2_7031_Graphs";
-import { Winder2_7031PresetsPage } from "@/machines/winder/winder2_7031/Winder2_7031_PresetsPage";
 
 import { RewinderControlPage } from "@/machines/winder/rewinder/RewinderControlPage";
 import { RewinderGraphsPage } from "@/machines/winder/rewinder/RewinderGraphs";
@@ -339,43 +334,43 @@ export const extruder3PresetsRoute = createRoute({
 export const winder2SerialRoute = createRoute({
   getParentRoute: () => machinesRoute,
   path: "winder2/$serial",
-  component: () => <Winder2Page />,
+  component: () => <Winder2Page machine={winder2} />,
 });
 
 export const winder2_7031SerialRoute = createRoute({
   getParentRoute: () => machinesRoute,
   path: "winder2_7031/$serial",
-  component: () => <Winder2_7031Page />,
+  component: () => <Winder2Page machine={winder2_spool_7031} />,
 });
 
 export const winder2_7031ControlRoute = createRoute({
   getParentRoute: () => winder2_7031SerialRoute,
   path: "control",
-  component: () => <Winder2_7031ControlPage />,
+  component: () => <Winder2ControlPage />,
 });
 
 export const winder2_7031ManualRoute = createRoute({
   getParentRoute: () => winder2_7031SerialRoute,
   path: "manual",
-  component: () => <Winder2_7031ManualPage />,
+  component: () => <Winder2ManualPage />,
 });
 
 export const winder2_7031SettingsRoute = createRoute({
   getParentRoute: () => winder2_7031SerialRoute,
   path: "settings",
-  component: () => <Winder2_7031SettingPage />,
+  component: () => <Winder2SettingPage />,
 });
 
 export const winder2_7031GraphsRoute = createRoute({
   getParentRoute: () => winder2_7031SerialRoute,
   path: "graphs",
-  component: () => <Winder2_7031GraphsPage />,
+  component: () => <Winder2GraphsPage />,
 });
 
 export const winder2_7031PresetsRoute = createRoute({
   getParentRoute: () => winder2_7031SerialRoute,
   path: "presets",
-  component: () => <Winder2_7031PresetsPage />,
+  component: () => <Winder2PresetsPage />,
 });
 
 export const rewinderSerialRoute = createRoute({

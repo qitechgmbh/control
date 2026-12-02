@@ -17,3 +17,8 @@ export function roundDegreesToDecimals(num: number, decimals: number): string {
 
   return roundToDecimals(output, decimals);
 }
+
+/** Rounds to two decimals and returns a number, e.g. for values sent to the backend. */
+export function roundToHundredths(num: number): number {
+  return Math.round(num * 100) / 100;
+}
