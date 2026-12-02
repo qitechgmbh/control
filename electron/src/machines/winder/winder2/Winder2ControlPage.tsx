@@ -20,7 +20,11 @@ import {
   getGearRatioMultiplier,
 } from "./winder2Namespace";
 import { TensionArm } from "../TensionArm";
-import { roundDegreesToDecimals, roundToDecimals } from "@/lib/decimal";
+import {
+  roundDegreesToDecimals,
+  roundToDecimals,
+  roundToHundredths,
+} from "@/lib/decimal";
 import { Spool } from "../Spool";
 import {
   Dialog,
@@ -262,7 +266,7 @@ export function Winder2ControlPage() {
             label="Speed"
             unit="m/min"
             timeseries={pullerSpeed}
-            renderValue={(value) => roundToDecimals(value, 1)}
+            renderValue={(value) => roundToDecimals(value, 2)}
           />
           <Label label="Speed Regulation">
             <SelectionGroup<string>
@@ -293,7 +297,7 @@ export function Winder2ControlPage() {
                   state?.puller_state?.regulation !== "Speed"
                 ) {
                   const currentSpeed = pullerSpeed.current?.value ?? 0;
-                  setPullerTargetSpeed(currentSpeed);
+                  setPullerTargetSpeed(roundToHundredths(currentSpeed));
                 }
                 setPullerRegulationMode(value as PullerRegulation);
               }}
@@ -311,8 +315,12 @@ export function Winder2ControlPage() {
                   min={0}
                   max={maxTargetSpeed}
                   defaultValue={defaultState?.puller_state?.target_speed}
-                  renderValue={(value) => roundToDecimals(value, 1)}
-                  onChange={(value) => setPullerTargetSpeed(value)}
+                  // +/- move in 0.1 steps; the numpad allows 0.01
+                  exactEditValue
+                  renderValue={(value) => roundToDecimals(value, 2)}
+                  onChange={(value) =>
+                    setPullerTargetSpeed(roundToHundredths(value))
+                  }
                 />
               </Label>
             </>
@@ -323,7 +331,7 @@ export function Winder2ControlPage() {
               <div className="flex flex-row items-center gap-2 py-4">
                 <span className="font-mono text-4xl font-bold">
                   {state?.puller_state?.target_speed != null
-                    ? roundToDecimals(state.puller_state.target_speed, 1)
+                    ? roundToDecimals(state.puller_state.target_speed, 2)
                     : "–"}
                 </span>
                 <span>m/min</span>
