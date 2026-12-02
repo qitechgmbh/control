@@ -48,6 +48,12 @@
       ambient-enabled = false;
     };
 
+    # No system proxy. "auto" makes Chromium/Electron fetch http://wpad/wpad.dat first and
+    # hold back every request (localhost too) until that times out after 30 s.
+    "org/gnome/system/proxy" = {
+      mode = "none";
+    };
+
     # Disable screen lock
     "org/gnome/desktop/screensaver" = {
       lock-enabled = false;

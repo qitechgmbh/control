@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, session } from "electron";
 import registerListeners from "./helpers/ipc/listeners-register";
 import { startStartupNetLog } from "./helpers/startup-netlog";
 import path from "path";
@@ -12,13 +12,6 @@ const DIR = path.dirname(ARG1);
 
 // Increase V8 heap limit to 4 GB for the renderer (Chromium) process
 app.commandLine.appendSwitch("js-flags", "--max-old-space-size=4096");
-
-// Don't use the GNOME keyring for Chromium's encryption key (cookies, safeStorage). With
-// autologin the keyring is locked, and the first lookup blocks until the D-Bus timeout
-// (~25 s), freezing input and network until then.
-if (process.platform === "linux") {
-  app.commandLine.appendSwitch("password-store", "basic");
-}
 
 // Set consistent app ID for Windows taskbar and GNOME dock integration
 app.setAppUserModelId("de.qitech.control-electron");
@@ -87,6 +80,19 @@ function createWindow() {
   }
 }
 
+/**
+ * Ignore the system proxy. With GNOME's proxy set to "auto", Chromium first fetches
+ * http://wpad/wpad.dat and holds back every request, the backend on localhost included,
+ * until that fetch times out (30 s on networks where `wpad` resolves but does not answer).
+ */
+async function useDirectConnections() {
+  try {
+    await session.defaultSession.setProxy({ mode: "direct" });
+  } catch (error) {
+    console.error("Failed to disable the system proxy:", error);
+  }
+}
+
 async function installExtensions() {
   try {
     const result = await installExtension(REACT_DEVELOPER_TOOLS);
@@ -100,6 +106,7 @@ async function installExtensions() {
 app
   .whenReady()
   .then(startStartupNetLog)
+  .then(useDirectConnections)
   .then(createWindow)
   .then(() => {
     if (process.env.VITE_DEV_SERVER_URL) return installExtensions();
