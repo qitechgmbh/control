@@ -1,12 +1,13 @@
 import { Topbar } from "@/components/Topbar";
-import { aquapath1SerialRoute } from "@/routes/routes";
+import { useParams } from "@tanstack/react-router";
 import React from "react";
+import { AquapathVariant } from "./variants";
 
-export function Aquapath1Page() {
-  const { serial } = aquapath1SerialRoute.useParams();
+export function AquapathPage({ variant }: { variant: AquapathVariant }) {
+  const { serial } = useParams({ strict: false });
   return (
     <Topbar
-      pathname={`/_sidebar/machines/aquapath1/${serial}`}
+      pathname={`/_sidebar/machines/${variant.properties.slug}/${serial}`}
       items={[
         {
           link: "control",

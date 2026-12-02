@@ -1,13 +1,15 @@
 use std::fmt;
 
 use qitech_framework::EnumProperty;
-use qitech_framework::Machine;
+use qitech_framework::MachineIdentification;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
 use qitech_framework::machine::EventEmitter;
+use qitech_framework::machine::MachineDescriptor;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::units::ThermodynamicTemperature;
 use qitech_framework::units::thermodynamic_temperature::degree_celsius;
+use qitech_framework::vendors;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -22,6 +24,14 @@ pub mod controller;
 pub mod new;
 pub mod reservoir;
 
+/// The 2025 Aquapath: both reservoirs heat and cool.
+pub const VARIANT_V1: usize = 0;
+/// The 2026 Aquapath: only the right reservoir has a heater, the left one can only cool.
+pub const VARIANT_V2: usize = 1;
+
+pub type AquapathV1 = Aquapath<VARIANT_V1>;
+pub type AquapathV2 = Aquapath<VARIANT_V2>;
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default, EnumProperty)]
 pub enum AquapathV1Mode {
     #[default]
@@ -35,8 +45,9 @@ impl fmt::Display for AquapathV1Mode {
     }
 }
 
-#[derive(Machine)]
-pub struct AquapathV1 {
+/// Both variants share the terminals, the controllers and the schema body; they differ
+/// only in identification and in whether the left reservoir has a heater.
+pub struct Aquapath<const VARIANT: usize> {
     mode: AquapathV1Mode,
     mode_state: StateProperty<AquapathV1Mode>,
     ambient_temperature_calibration: ThermodynamicTemperature,
@@ -46,16 +57,40 @@ pub struct AquapathV1 {
     notice_event_emitter: EventEmitter<NoticeEvent>,
 }
 
-impl fmt::Display for AquapathV1 {
+impl MachineDescriptor for AquapathV1 {
+    const IDENTIFICATION: MachineIdentification = MachineIdentification {
+        vendor_id: vendors::QITECH.id,
+        machine_id: 9,
+    };
+
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_v1.yaml");
+}
+
+impl MachineDescriptor for AquapathV2 {
+    const IDENTIFICATION: MachineIdentification = MachineIdentification {
+        vendor_id: vendors::QITECH.id,
+        machine_id: 11,
+    };
+
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_v2.yaml");
+}
+
+impl<const VARIANT: usize> fmt::Display for Aquapath<VARIANT> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AquapathV1")
+        match VARIANT {
+            VARIANT_V2 => write!(f, "AquapathV2"),
+            _ => write!(f, "AquapathV1"),
+        }
     }
 }
 
-impl AquapathV1 {
+impl<const VARIANT: usize> Aquapath<VARIANT> {
     pub const DEFAULT_PID_KP: f64 = 0.16;
     pub const DEFAULT_PID_KI: f64 = 0.02;
     pub const DEFAULT_PID_KD: f64 = 0.0;
+
+    /// Whether the left reservoir has a heating element. The right one always does.
+    pub const LEFT_CAN_HEAT: bool = VARIANT != VARIANT_V2;
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
         [&mut self.left, &mut self.right]
@@ -159,5 +194,28 @@ impl AquapathV1 {
             title,
             message: message.to_owned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qitech_framework::machine::MachineDescriptor;
+
+    use super::AquapathV1;
+    use super::AquapathV2;
+
+    /// The variants register the same properties, are validated by `#[machine_build]`
+    /// against the V1 schema only, and share one legacy adapter, so everything below the
+    /// identification block has to stay identical.
+    #[test]
+    fn variant_schemas_differ_only_in_identification() {
+        fn body(schema: &str) -> &str {
+            let start = schema
+                .find("\nmeasurements:")
+                .expect("schema has a measurements section");
+            &schema[start..]
+        }
+
+        assert_eq!(body(AquapathV1::SCHEMA), body(AquapathV2::SCHEMA));
     }
 }

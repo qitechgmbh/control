@@ -7,10 +7,11 @@ import {
 } from "@/components/graph";
 
 import React from "react";
-import { useAquapath1 } from "./useAquapath";
+import { useAquapath } from "./useAquapath";
 import { TimeSeries } from "@/lib/timeseries";
+import { AquapathVariant } from "./variants";
 
-export function Aquapath1GraphPage() {
+export function AquapathGraphPage({ variant }: { variant: AquapathVariant }) {
   const {
     state,
     left_flow,
@@ -23,7 +24,7 @@ export function Aquapath1GraphPage() {
     right_total_energy,
     targetLeftTemperature,
     targetRightTemperature,
-  } = useAquapath1();
+  } = useAquapath(variant);
 
   const syncHook = useGraphSync("aquapath-group");
 
@@ -66,13 +67,17 @@ export function Aquapath1GraphPage() {
         <PowerGraph
           syncHook={syncHook}
           rightReservoirPower={right_power}
-          leftReservoirPower={left_power}
+          leftReservoirPower={variant.leftCanHeat ? left_power : null}
           id={"aquapath_power"}
         />
         <EnergyGraph
           syncHook={syncHook}
           rightReservoirEnergy={scaleTimeSeries(right_total_energy, 1 / 1000)}
-          leftReservoirEnergy={scaleTimeSeries(left_total_energy, 1 / 1000)}
+          leftReservoirEnergy={
+            variant.leftCanHeat
+              ? scaleTimeSeries(left_total_energy, 1 / 1000)
+              : null
+          }
           id={"aquapath_energy"}
         />
       </div>

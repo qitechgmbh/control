@@ -31,6 +31,7 @@ use crate::machines::LaserV1;
 use crate::machines::WinderV1_7031_Spool;
 use crate::machines::WinderV1_Regular;
 use crate::machines::aquapath::AquapathV1;
+use crate::machines::aquapath::AquapathV2;
 
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
@@ -39,6 +40,7 @@ pub async fn main() -> anyhow::Result<()> {
         .requests_per_cycle_max(10)
         .export_interval(Duration::from_secs_f64(1.0 / 32.0))
         .machine::<AquapathV1>()
+        .machine::<AquapathV2>()
         .machine::<WinderV1_Regular>()
         .machine::<WinderV1_7031_Spool>()
         .machine::<ExtruderV1>()

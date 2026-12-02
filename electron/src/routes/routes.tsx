@@ -66,11 +66,15 @@ import { Mock1GraphPage } from "@/machines/minimal_machines/mock/mock1/Mock1Grap
 import { Mock1Page } from "@/machines/minimal_machines/mock/mock1/Mock1Page";
 import { Mock1PresetsPage } from "@/machines/minimal_machines/mock/mock1/Mock1PresetsPage";
 
-import { Aquapath1ControlPage } from "@/machines/aquapath/aquapath1/Aquapath1ControlPage";
-import { Aquapath1Page } from "@/machines/aquapath/aquapath1/Aquapath1Page";
-import { Aquapath1GraphPage } from "@/machines/aquapath/aquapath1/Aquapath1Graph";
-import { Aquapath1SettingsPage } from "@/machines/aquapath/aquapath1/Aquapath1Settings";
-import { Aquapath1ManualPage } from "@/machines/aquapath/aquapath1/Aquapath1Manual";
+import { AquapathControlPage } from "@/machines/aquapath/AquapathControlPage";
+import { AquapathPage } from "@/machines/aquapath/AquapathPage";
+import { AquapathGraphPage } from "@/machines/aquapath/AquapathGraph";
+import { AquapathSettingsPage } from "@/machines/aquapath/AquapathSettings";
+import { AquapathManualPage } from "@/machines/aquapath/AquapathManual";
+import {
+  aquapath1Variant,
+  aquapath2Variant,
+} from "@/machines/aquapath/variants";
 
 import { TestMachinePage } from "@/machines/minimal_machines/testmachine/TestMachinePage";
 import { TestMachineControlPage } from "@/machines/minimal_machines/testmachine/TestMachineControlPage";
@@ -513,31 +517,61 @@ export const mock1PresetsRoute = createRoute({
 export const aquapath1SerialRoute = createRoute({
   getParentRoute: () => machinesRoute,
   path: "aquapath1/$serial",
-  component: () => <Aquapath1Page />,
+  component: () => <AquapathPage variant={aquapath1Variant} />,
 });
 
 export const aquapath1GraphRoute = createRoute({
   getParentRoute: () => aquapath1SerialRoute,
   path: "graph",
-  component: () => <Aquapath1GraphPage />,
+  component: () => <AquapathGraphPage variant={aquapath1Variant} />,
 });
 
 export const aquapath1ControlRoute = createRoute({
   getParentRoute: () => aquapath1SerialRoute,
   path: "control",
-  component: () => <Aquapath1ControlPage />,
+  component: () => <AquapathControlPage variant={aquapath1Variant} />,
 });
 
 export const aquapath1SettingsRoute = createRoute({
   getParentRoute: () => aquapath1SerialRoute,
   path: "settings",
-  component: () => <Aquapath1SettingsPage />,
+  component: () => <AquapathSettingsPage variant={aquapath1Variant} />,
 });
 
 export const aquapath1ManualRoute = createRoute({
   getParentRoute: () => aquapath1SerialRoute,
   path: "manual",
-  component: () => <Aquapath1ManualPage />,
+  component: () => <AquapathManualPage />,
+});
+
+export const aquapath2SerialRoute = createRoute({
+  getParentRoute: () => machinesRoute,
+  path: "aquapath2/$serial",
+  component: () => <AquapathPage variant={aquapath2Variant} />,
+});
+
+export const aquapath2GraphRoute = createRoute({
+  getParentRoute: () => aquapath2SerialRoute,
+  path: "graph",
+  component: () => <AquapathGraphPage variant={aquapath2Variant} />,
+});
+
+export const aquapath2ControlRoute = createRoute({
+  getParentRoute: () => aquapath2SerialRoute,
+  path: "control",
+  component: () => <AquapathControlPage variant={aquapath2Variant} />,
+});
+
+export const aquapath2SettingsRoute = createRoute({
+  getParentRoute: () => aquapath2SerialRoute,
+  path: "settings",
+  component: () => <AquapathSettingsPage variant={aquapath2Variant} />,
+});
+
+export const aquapath2ManualRoute = createRoute({
+  getParentRoute: () => aquapath2SerialRoute,
+  path: "manual",
+  component: () => <AquapathManualPage />,
 });
 
 export const buffer1SettingsRoute = createRoute({
@@ -749,6 +783,12 @@ export const rootTree = RootRoute.addChildren([
         aquapath1GraphRoute,
         aquapath1SettingsRoute,
         aquapath1ManualRoute,
+      ]),
+      aquapath2SerialRoute.addChildren([
+        aquapath2ControlRoute,
+        aquapath2GraphRoute,
+        aquapath2SettingsRoute,
+        aquapath2ManualRoute,
       ]),
 
       winder2_7031SerialRoute.addChildren([
