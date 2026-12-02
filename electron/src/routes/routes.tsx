@@ -22,7 +22,6 @@ import { Winder2SettingPage } from "@/machines/winder/winder2/Winder2Settings";
 import { Winder2GraphsPage } from "@/machines/winder/winder2/Winder2Graphs";
 import { Winder2PresetsPage } from "@/machines/winder/winder2/Winder2PresetsPage";
 
-
 import { RewinderControlPage } from "@/machines/winder/rewinder/RewinderControlPage";
 import { RewinderGraphsPage } from "@/machines/winder/rewinder/RewinderGraphs";
 import { RewinderPage } from "@/machines/winder/rewinder/RewinderPage";
