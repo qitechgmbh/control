@@ -50,6 +50,13 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+const CPUSET_PATHS = [
+  "/sys/fs/cgroup/cpuset.cpus.effective",
+  "/sys/fs/cgroup/rt.slice/cpuset.cpus.effective",
+  "/sys/fs/cgroup/system.slice/cpuset.cpus.effective",
+  "/sys/fs/cgroup/user.slice/cpuset.cpus.effective",
+] as const;
+
 export function formatDiagnosticFilename(now: Date = new Date()): string {
   const yyyy = now.getFullYear();
   const mm = pad2(now.getMonth() + 1);
@@ -406,15 +413,17 @@ export async function collectDiagnosticBundle(
     readFile("/run/current-system/nixos-version") ?? "(not available)";
   const osRelease = readFile("/etc/os-release") ?? "(not available)";
   const procCmdline = readFile("/proc/cmdline") ?? "(not available)";
-  const cpusetEffective =
-    readFile("/sys/fs/cgroup/cpuset.cpus.effective") ?? "(not available)";
+  const cpusetLines = CPUSET_PATHS.map(
+    (cpusetPath) =>
+      `${cpusetPath}: ${readFile(cpusetPath) ?? "(not available)"}`,
+  ).join("\n");
 
   const section1Parts = [
     formatSubBlock("uname -a", unameOut),
     formatSubBlock("/run/current-system/nixos-version", nixosVersion),
     formatSubBlock("/etc/os-release", osRelease),
     formatSubBlock("/proc/cmdline", procCmdline),
-    formatSubBlock("/sys/fs/cgroup/cpuset.cpus.effective", cpusetEffective),
+    formatSubBlock("cgroup cpusets (effective)", cpusetLines),
     formatSubBlock("uptime", uptimeOut),
     formatSubBlock("free -h", freeOut),
     formatSubBlock("df -h", dfOut),

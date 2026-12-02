@@ -89,6 +89,13 @@ describe("diagnostic-bundle", () => {
       listDir: (dir) => (dir === "/sys/class/net" ? ["lo", "enp2s0"] : []),
       readFile: (file) => {
         if (file === "/run/current-system/nixos-version") return "24.11.test";
+        if (file === "/sys/fs/cgroup/cpuset.cpus.effective") return "0-3";
+        if (file === "/sys/fs/cgroup/rt.slice/cpuset.cpus.effective")
+          return "0-3";
+        if (file === "/sys/fs/cgroup/system.slice/cpuset.cpus.effective")
+          return "0-2";
+        if (file === "/sys/fs/cgroup/user.slice/cpuset.cpus.effective")
+          return "0-2";
         if (file === "/sys/class/net/enp2s0/operstate") return "up";
         if (file === "/sys/class/net/enp2s0/statistics/rx_crc_errors")
           return "3";
@@ -145,6 +152,16 @@ describe("diagnostic-bundle", () => {
     expect(bundle).not.toContain("leakme");
     expect(bundle).toContain("enp2s0: operstate=up");
     expect(bundle).toContain("rx_crc_errors=3");
+    expect(bundle).toContain("/sys/fs/cgroup/cpuset.cpus.effective: 0-3");
+    expect(bundle).toContain(
+      "/sys/fs/cgroup/rt.slice/cpuset.cpus.effective: 0-3",
+    );
+    expect(bundle).toContain(
+      "/sys/fs/cgroup/system.slice/cpuset.cpus.effective: 0-2",
+    );
+    expect(bundle).toContain(
+      "/sys/fs/cgroup/user.slice/cpuset.cpus.effective: 0-2",
+    );
     expect(bundle).toContain("EtherCAT master reached all-OP");
     expect(
       calls.some((c) =>
