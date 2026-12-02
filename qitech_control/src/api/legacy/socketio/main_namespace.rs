@@ -31,72 +31,56 @@ impl MainNamespaceManager {
     pub fn add_socket(&mut self, socket: SocketRef) {
         tracing::info!("Adding new main namespace socket!");
 
-        // --- send the last recorded ether cat state ---
+        // --- collect the current state for the new socket ---
+        let mut events = Vec::new();
+
         if let Some(state) = self.ecat_state {
-            let event = SocketIOEvent::new(
+            events.push(SocketIOEvent::new(
                 "EthercatStateEvent",
                 EthercatDevicesEvent::State(state.to_string()),
-            );
-
-            if let Err(e) = socket.emit("event", &event) {
-                tracing::error!("Failed to send message to new socket: {e}");
-                return;
-            }
+            ));
         }
 
-        // --- send the ethercat interface discovery state ---
         if let Some(interface) = self.ecat_interface.clone() {
-            let event = SocketIOEvent::new("EthercatInterfaceDiscoveryEvent", interface);
-
-            if let Err(e) = socket.emit("event", &event) {
-                tracing::error!("Failed to send message to new socket: {e}");
-                return;
-            }
+            events.push(SocketIOEvent::new(
+                "EthercatInterfaceDiscoveryEvent",
+                interface,
+            ));
         }
 
-        // --- send the ecat devices if already recorded ---
         if let Some(devices) = self.ecat_devices.clone() {
-            let event = SocketIOEvent::new(
+            events.push(SocketIOEvent::new(
                 "EthercatDevicesEvent",
                 EthercatDevicesEvent::Done(EthercatSetupDone { devices }),
-            );
-
-            if let Err(e) = socket.emit("event", &event) {
-                tracing::error!("Failed to send message to new socket: {e}");
-                return;
-            }
+            ));
         }
 
-        // --- send the lost ethercat frames counter ---
-        let event = SocketIOEvent::new("EthercatFramesLostEvent", self.ecat_frames_lost);
+        events.push(SocketIOEvent::new(
+            "EthercatFramesLostEvent",
+            self.ecat_frames_lost,
+        ));
 
-        if let Err(e) = socket.emit("event", &event) {
-            tracing::error!("Failed to send message to new socket: {e}");
-            return;
-        }
-
-        // --- send the modbus devices if already recorded ---
         if let Some(devices) = self.modbus_devices.clone() {
-            let event = SocketIOEvent::new("ModbusDevicesEvent", ModbusDevicesEvent { devices });
-
-            if let Err(e) = socket.emit("event", &event) {
-                tracing::error!("Failed to send message to new socket: {e}");
-                return;
-            }
+            events.push(SocketIOEvent::new(
+                "ModbusDevicesEvent",
+                ModbusDevicesEvent { devices },
+            ));
         }
 
-        // --- send the machines list if any are already recorded ---
         if !self.machines.is_empty() {
-            let event = SocketIOEvent::new(
+            events.push(SocketIOEvent::new(
                 "MachinesEvent",
                 MachinesEvent {
                     machines: self.machines.values().cloned().collect(),
                 },
-            );
+            ));
+        }
 
-            if let Err(e) = socket.emit("event", &event) {
-                tracing::error!("Failed to send message to new socket: {e}");
-                return;
+        // --- send it; a failed send must not drop the socket, or the UI stays connected
+        // without ever getting updates (no machines) until it reconnects ---
+        for event in &events {
+            if let Err(e) = socket.emit("event", event) {
+                tracing::error!("Failed to send initial state to new main socket: {e}");
             }
         }
 

@@ -5,7 +5,7 @@ import { io, Socket } from "socket.io-client";
 import MsgPackParser from "socket.io-msgpack-parser";
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { toastError, toastZodError } from "@/components/Toast";
+import { toastError, toastZodError } from "@/components/feedback/Toast";
 import { MachineIdentificationUnique } from "@/machines/types";
 import { FPS_30 } from "@/lib/constants";
 import { mainNamespaceStore } from "./mainNamespace";
@@ -287,10 +287,35 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
     }
 
     // create a new socket
+    // The backend is local: skip the long-polling handshake and give up on a hanging
+    // attempt after 3 s instead of the default 20 s, so a lost first attempt does not
+    // keep the UI disconnected for half a minute.
     const socket = io(get().baseUrl + namespace_path, {
       autoConnect: false,
       parser: MsgPackParser,
+      transports: ["websocket"],
+      timeout: 3000,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 2000,
     });
+
+    if (namespace_path === "/main") {
+      const t = () => `${(performance.now() / 1000).toFixed(1)}s`;
+      console.log(`[startup] renderer ${t()}: connecting /main`);
+      socket.on("connect", () =>
+        console.log(`[startup] renderer ${t()}: /main connected`),
+      );
+      socket.on("connect_error", (error) =>
+        console.log(
+          `[startup] renderer ${t()}: /main connect_error: ${error.message}`,
+        ),
+      );
+      socket.io.on("reconnect_attempt", (attempt) =>
+        console.log(
+          `[startup] renderer ${t()}: /main reconnect attempt ${attempt}`,
+        ),
+      );
+    }
 
     // create function to reset the store
     // creating a new store and a new event handler

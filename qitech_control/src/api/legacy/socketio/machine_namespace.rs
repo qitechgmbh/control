@@ -285,7 +285,7 @@ impl MachineNamespaceManager {
             return;
         };
 
-        tracing::info!("Adding new main namespace socket!");
+        tracing::info!("Adding new machine namespace socket!");
 
         // --- store the socket ---
         entry.sockets.push(socket);
