@@ -5,8 +5,7 @@ import {
   machineIdentificationUnique,
   MachineIdentificationUnique,
 } from "@/machines/types";
-import { VENDOR_QITECH, winder2 } from "@/machines/properties";
-import { winder2SerialRoute } from "@/routes/routes";
+import { VENDOR_QITECH } from "@/machines/properties";
 import { z } from "zod";
 import {
   SpoolRegulationMode,
@@ -25,9 +24,10 @@ import {
 import { useEffect, useMemo } from "react";
 import { produce } from "immer";
 import { useMachines } from "@/client/useMachines";
+import { useWinder2Machine } from "./winder2Context";
 
 export function useWinder2() {
-  const { serial: serialString } = winder2SerialRoute.useParams();
+  const { machine, serial: serialString } = useWinder2Machine();
 
   // Memoize the machine identification to keep it stable between renders
   const machineIdentification: MachineIdentificationUnique = useMemo(() => {
@@ -49,10 +49,10 @@ export function useWinder2() {
     }
 
     return {
-      machine_identification: winder2.machine_identification,
+      machine_identification: machine.machine_identification,
       serial,
     };
-  }, [serialString]);
+  }, [machine, serialString]);
 
   const machine_identification_unique = machineIdentification;
 

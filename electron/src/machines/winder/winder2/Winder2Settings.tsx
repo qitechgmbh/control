@@ -88,8 +88,11 @@ export function Winder2SettingPage() {
         setTraverseLimitInner(defaultInner);
       }
 
-      // Home the traverse when switching from XL to normal mode
-      gotoTraverseHome();
+      // Home the traverse when switching from XL to normal mode.
+      // Only in Hold mode, the backend rejects traverse commands otherwise.
+      if (state?.mode_state?.mode === "Hold") {
+        gotoTraverseHome();
+      }
     }
   };
 
