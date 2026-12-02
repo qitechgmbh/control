@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, session } from "electron";
 import registerListeners from "./helpers/ipc/listeners-register";
 import path from "path";
 import {
@@ -67,6 +67,19 @@ function createWindow() {
   }
 }
 
+/**
+ * Ignore the system proxy. With GNOME's proxy set to "auto", Chromium first fetches
+ * http://wpad/wpad.dat and holds back every request, the backend on localhost included,
+ * until that fetch times out (30 s on networks where `wpad` resolves but does not answer).
+ */
+async function useDirectConnections() {
+  try {
+    await session.defaultSession.setProxy({ mode: "direct" });
+  } catch (error) {
+    console.error("Failed to disable the system proxy:", error);
+  }
+}
+
 async function installExtensions() {
   try {
     const result = await installExtension(REACT_DEVELOPER_TOOLS);
@@ -76,7 +89,14 @@ async function installExtensions() {
   }
 }
 
-app.whenReady().then(createWindow).then(installExtensions);
+// React DevTools only in development: it hooks into every React commit.
+app
+  .whenReady()
+  .then(useDirectConnections)
+  .then(createWindow)
+  .then(() => {
+    if (process.env.VITE_DEV_SERVER_URL) return installExtensions();
+  });
 
 //osX only
 app.on("window-all-closed", () => {
