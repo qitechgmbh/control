@@ -1,5 +1,13 @@
 import { spawn, exec } from "child_process";
 
+// Most specific patterns first so e.g. /media/user/label/file.log doesn't
+// get truncated to /media/user by a looser pattern.
+export const REMOVABLE_MOUNT_PATTERNS = [
+  /^(\/run\/media\/[^/]+\/[^/]+)(\/|$)/, // /run/media/<user>/<label>
+  /^(\/media\/[^/]+\/[^/]+)(\/|$)/, // /media/<user>/<label>
+  /^(\/media\/[^/]+)(\/|$)/, // /media/<label>
+];
+
 /**
  * Given an absolute file path, returns the root path of the removable/USB
  * volume it lives on, or null if the path doesn't match a recognized
@@ -11,15 +19,7 @@ export function getRemovableVolumeRoot(filePath: string): string | null {
     return null;
   }
 
-  // Most specific patterns first so e.g. /media/user/label/file.log doesn't
-  // get truncated to /media/user by a looser pattern.
-  const patterns = [
-    /^(\/run\/media\/[^/]+\/[^/]+)(\/|$)/, // /run/media/<user>/<label>
-    /^(\/media\/[^/]+\/[^/]+)(\/|$)/, // /media/<user>/<label>
-    /^(\/media\/[^/]+)(\/|$)/, // /media/<label>
-  ];
-
-  for (const pattern of patterns) {
+  for (const pattern of REMOVABLE_MOUNT_PATTERNS) {
     const match = filePath.match(pattern);
     if (match) return match[1];
   }

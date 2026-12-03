@@ -124,7 +124,7 @@ impl SpeedController {
             SpeedControlAlgorithm::MinMax => self.sa_min_max.compute(input),
         };
 
-        let speed_clamped = speed.max(self.speed_min.get()).min(self.speed_max.get());
+        let speed_clamped = speed.max(AngularVelocity::ZERO).min(self.speed_max.get());
         self.speed_target.set(speed_clamped);
     }
 
@@ -146,9 +146,8 @@ impl SpeedController {
         self.sa_adaptive
             .acceleration_controller
             .reset(AngularVelocity::ZERO);
-        self.sa_min_max
-            .acceleration_controller
-            .reset(AngularVelocity::ZERO);
+        self.sa_adaptive.last_max_speed_factor_update = None;
+        self.sa_min_max.reset();
         self.speed_target.set(AngularVelocity::ZERO);
     }
 }

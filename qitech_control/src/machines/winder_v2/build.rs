@@ -13,7 +13,6 @@ pub use qitech_lib::ethercat_hal::shared_config;
 pub use qitech_lib::ethercat_hal::shared_config::el70x1::EL70x1OperationMode;
 pub use qitech_lib::ethercat_hal::shared_config::el70x1::StmMotorConfiguration;
 use qitech_lib::ethercat_hal_devices::ConfigurableDevice;
-use qitech_lib::ethercat_hal_devices::Configuration;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::ek1100::EK1100;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2002::EL2002;
 pub use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031::EL7031;
@@ -188,7 +187,7 @@ fn init_el7031_0030(
     let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    check_sdo_writes("EL7031-0030", failed_writes)?;
+    check_sdo_writes("Puller EL7031-0030", failed_writes)?;
 
     interface
         .enable_dc_sync0(addr)
@@ -286,7 +285,7 @@ fn init_el7031_0030_spool(
     let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    check_sdo_writes("EL7031-0030", failed_writes)?;
+    check_sdo_writes("Spool EL7031-0030", failed_writes)?;
     dev.borrow_mut().set_config(config);
     interface
         .enable_dc_sync0(addr)

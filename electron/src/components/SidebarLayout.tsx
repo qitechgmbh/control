@@ -68,7 +68,12 @@ export function SidebarLayout() {
   const backendConnected = useSocketioStore((s) => s.backendConnected);
   const router = useRouter();
   const routerState = useRouterState();
-  const { machines: machinesEvent } = useMainNamespace();
+  const {
+    machines: machinesEvent,
+    ethercatState,
+    ethercatDevices,
+    isIntentionalPreop,
+  } = useMainNamespace();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
 
   // Machine connection guard: redirect to setup if selected machine disconnects
@@ -118,12 +123,14 @@ export function SidebarLayout() {
       title: machine.name,
       icon: machine.icon,
     })),
-    ...erroredMachines.map((machine) => ({
-      link: "/_sidebar/setup/machines",
-      activeLink: "/_sidebar/setup/machines",
-      title: `${machine.name} (Error)`,
-      icon: "lu:AlertTriangle" as IconName,
-    })),
+    ...erroredMachines.map(
+      (machine): SidebarItemContent => ({
+        link: "/_sidebar/setup/machines",
+        activeLink: "/_sidebar/setup/machines",
+        title: `${machine.name} (Error)`,
+        icon: "lu:TriangleAlert",
+      }),
+    ),
     {
       link: "/_sidebar/setup/ethercat",
       activeLink: "/_sidebar/setup",
@@ -132,9 +139,18 @@ export function SidebarLayout() {
     },
   ];
 
+  const ethercatStateLower = ethercatState?.data.State.toLowerCase();
+  const isEthercatInitializing =
+    !isIntentionalPreop &&
+    !machinesEvent?.data &&
+    (ethercatDevices?.data.Initializing === true ||
+      ethercatStateLower === "init" ||
+      ethercatStateLower === "safeop" ||
+      ethercatStateLower === "boot");
+
   const statusNotice = !backendConnected
     ? "EtherCAT restarting…"
-    : !machinesEvent?.data
+    : isEthercatInitializing
       ? "Initializing EtherCAT…"
       : null;
 

@@ -87,22 +87,25 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
         let mut degraded_error = self.tension_arm.update().err();
+        let now = std::time::Instant::now();
 
         self.spool.update(dt, &self.puller, &self.tension_arm);
+        let spool_trip = self.spool.poll_enable_recovery(now);
 
         if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref())
             && degraded_error.is_none()
         {
             degraded_error = Some(kind);
         }
+        let puller_trip = self.puller.poll_enable_recovery(now);
 
         self.traverse.update(dt, self.spool.velocity.get());
+        let traverse_trip = self.traverse.poll_enable_recovery(now);
 
-        let now = std::time::Instant::now();
         let axis_trips = [
-            ("spool", self.spool.poll_enable_recovery(now)),
-            ("puller", self.puller.poll_enable_recovery(now)),
-            ("traverse", self.traverse.poll_enable_recovery(now)),
+            ("spool", spool_trip),
+            ("puller", puller_trip),
+            ("traverse", traverse_trip),
         ];
         if let Some((axis, reason)) = axis_trips
             .into_iter()
@@ -114,6 +117,7 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
                 "Winder stepper recovery tripped; switching to Standby"
             );
             _ = self.set_mode(Mode::Standby);
+            return Ok(());
         }
 
         self.check_spool_automatic_action();

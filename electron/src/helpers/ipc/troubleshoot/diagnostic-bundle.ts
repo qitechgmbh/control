@@ -2,6 +2,7 @@ import { execFile } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { REMOVABLE_MOUNT_PATTERNS } from "../export/removable-media";
 
 export type DiagnosticEnvironmentInfo = {
   qitechOs?: boolean;
@@ -17,6 +18,7 @@ export type UsbDiscoveryDeps = {
   readdirSync?: (dir: string) => string[];
   statSync?: (target: string) => { isDirectory(): boolean };
   accessSync?: (target: string, mode?: number) => void;
+  readProcMounts?: () => string | null;
 };
 
 export type CommandRunner = (
@@ -38,13 +40,19 @@ export type CollectDiagnosticBundleOptions = {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const JOURNAL_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
-const JOURNAL_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const JOURNAL_MAX_LINES = "5000";
 
-const REMOVABLE_MOUNT_PATTERNS = [
-  /^(\/run\/media\/[^/]+\/[^/]+)(\/|$)/,
-  /^(\/media\/[^/]+\/[^/]+)(\/|$)/,
-  /^(\/media\/[^/]+)(\/|$)/,
-];
+const SENSITIVE_KEY_PATTERN =
+  "[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH)[A-Za-z0-9_.-]*";
+const SENSITIVE_LINE_RE = new RegExp(`^(\\s*${SENSITIVE_KEY_PATTERN})=.*$`, "i");
+const SENSITIVE_QUOTED_PAIR_RE = new RegExp(
+  `(")(${SENSITIVE_KEY_PATTERN})=[^"]*(")`,
+  "gi",
+);
+const SENSITIVE_INLINE_PAIR_RE = new RegExp(
+  `(\\b${SENSITIVE_KEY_PATTERN})=("[^"]*"|'[^']*'|[^"'\\s]*)`,
+  "gi",
+);
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -77,22 +85,41 @@ export function sanitizeSensitiveText(text: string): string {
     .split(/\r?\n/)
     .map((line) => {
       const sanitizedUrl = line.replace(/:\/\/[^/@\s]*@/g, "://");
-      const eqIdx = sanitizedUrl.indexOf("=");
-      if (eqIdx > 0) {
-        const key = sanitizedUrl.slice(0, eqIdx).trim();
-        if (
-          /(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH)/i.test(key)
-        ) {
-          return `${key}=<REDACTED>`;
-        }
+      if (SENSITIVE_LINE_RE.test(sanitizedUrl)) {
+        return sanitizedUrl.replace(SENSITIVE_LINE_RE, "$1=<REDACTED>");
       }
-      return sanitizedUrl;
+      return sanitizedUrl
+        .replace(SENSITIVE_QUOTED_PAIR_RE, "$1$2=<REDACTED>$3")
+        .replace(SENSITIVE_INLINE_PAIR_RE, "$1=<REDACTED>");
     })
     .join("\n");
 }
 
-function isRecognizedLinuxMount(candidate: string): boolean {
-  return REMOVABLE_MOUNT_PATTERNS.some((pattern) => pattern.test(candidate));
+function parseProcMountPoints(procMounts: string | null): Set<string> {
+  const mounts = new Set<string>();
+  if (!procMounts) {
+    return mounts;
+  }
+  for (const line of procMounts.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      const mountPoint = parts[1].replace(/\\([0-7]{3})/g, (_, oct: string) =>
+        String.fromCharCode(parseInt(oct, 8)),
+      );
+      mounts.add(mountPoint);
+    }
+  }
+  return mounts;
+}
+
+function isRecognizedLinuxMount(
+  candidate: string,
+  activeMounts: Set<string>,
+): boolean {
+  return (
+    activeMounts.has(candidate) &&
+    REMOVABLE_MOUNT_PATTERNS.some((pattern) => pattern.test(candidate))
+  );
 }
 
 function isWritableDirectory(
@@ -139,6 +166,12 @@ export function findMountedUsbDirectory(
   const readdirSync = deps.readdirSync ?? ((d) => fs.readdirSync(d));
   const statSync = deps.statSync ?? ((t) => fs.statSync(t));
   const accessSync = deps.accessSync ?? ((t, m) => fs.accessSync(t, m));
+  const readProcMounts =
+    deps.readProcMounts ?? (() => defaultReadFile("/proc/mounts"));
+  const activeMounts = parseProcMountPoints(readProcMounts());
+  if (activeMounts.size === 0) {
+    return null;
+  }
 
   let username = deps.username;
   if (!username) {
@@ -164,7 +197,7 @@ export function findMountedUsbDirectory(
     for (const entry of safeReaddir(parent, readdirSync)) {
       const candidate = path.posix.join(parent, entry);
       if (
-        isRecognizedLinuxMount(candidate) &&
+        isRecognizedLinuxMount(candidate, activeMounts) &&
         isWritableDirectory(candidate, statSync, accessSync)
       ) {
         return candidate;
@@ -179,7 +212,7 @@ export function findMountedUsbDirectory(
       for (const child of children) {
         const candidate = path.posix.join(userPath, child);
         if (
-          isRecognizedLinuxMount(candidate) &&
+          isRecognizedLinuxMount(candidate, activeMounts) &&
           isWritableDirectory(candidate, statSync, accessSync)
         ) {
           return candidate;
@@ -190,7 +223,7 @@ export function findMountedUsbDirectory(
         children.length === 0 &&
         userDir !== "qitech" &&
         userDir !== username &&
-        isRecognizedLinuxMount(userPath) &&
+        isRecognizedLinuxMount(userPath, activeMounts) &&
         isWritableDirectory(userPath, statSync, accessSync)
       ) {
         return userPath;
@@ -366,7 +399,6 @@ export async function collectDiagnosticBundle(
 
   const sections: string[] = [];
 
-  // Section 0: Control Version, Host Metadata & Live UI Snapshot
   const envSummary = {
     exportedAtIso: now.toISOString(),
     exportedAtLocal: now.toString(),
@@ -399,7 +431,6 @@ export async function collectDiagnosticBundle(
     ),
   );
 
-  // Section 1: Host Hardware, OS, Kernel & CPU
   const [unameOut, lscpuOut, freeOut, uptimeOut, dfOut, lspciOut] =
     await Promise.all([
       runOrDescribe(runCommand, "uname", ["-a"]),
@@ -438,7 +469,6 @@ export async function collectDiagnosticBundle(
     ),
   );
 
-  // Section 2: Network Interfaces, Link & NIC Error Counters
   const ipLinkOut = await runOrDescribe(runCommand, "ip", [
     "-d",
     "-s",
@@ -478,7 +508,6 @@ export async function collectDiagnosticBundle(
     ),
   );
 
-  // Section 3: Service Status & Environment
   const [svcStatus, svcShow, svcEnv] = await Promise.all([
     runOrDescribe(runCommand, "sudo", [
       "-n",
@@ -514,43 +543,53 @@ export async function collectDiagnosticBundle(
     ),
   );
 
-  // Section 4: Kernel Logs (current boot)
   const kernelLogs = await runJournalctlWithFallback(
     runCommand,
-    ["-k", "-b", "--no-pager", "-o", "short-iso-precise"],
-    {
-      timeoutMs: JOURNAL_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-    },
-  );
-  sections.push(
-    formatSection("SECTION 4: KERNEL LOGS (journalctl -k -b)", kernelLogs),
-  );
-
-  // Section 5: Full Current Boot Backend Service Logs
-  const backendLogs = await runJournalctlWithFallback(
-    runCommand,
     [
-      "-u",
-      "qitech-control-server",
+      "-k",
       "-b",
+      "-n",
+      JOURNAL_MAX_LINES,
       "--no-pager",
       "-o",
       "short-iso-precise",
     ],
     {
       timeoutMs: JOURNAL_TIMEOUT_MS,
-      maxBufferBytes: JOURNAL_MAX_BUFFER_BYTES,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
     },
   );
   sections.push(
     formatSection(
-      "SECTION 5: FULL BACKEND SERVICE LOGS (journalctl -u qitech-control-server -b)",
+      `SECTION 4: KERNEL LOGS (journalctl -k -b -n ${JOURNAL_MAX_LINES})`,
+      kernelLogs,
+    ),
+  );
+
+  const backendLogs = await runJournalctlWithFallback(
+    runCommand,
+    [
+      "-u",
+      "qitech-control-server",
+      "-b",
+      "-n",
+      JOURNAL_MAX_LINES,
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
+    {
+      timeoutMs: JOURNAL_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
+  sections.push(
+    formatSection(
+      `SECTION 5: FULL BACKEND SERVICE LOGS (journalctl -u qitech-control-server -b -n ${JOURNAL_MAX_LINES})`,
       backendLogs,
     ),
   );
 
-  // Section 6: Previous Boot Backend Service Tail
   const prevBootLogs = await runJournalctlWithFallback(
     runCommand,
     [

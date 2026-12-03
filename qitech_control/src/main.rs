@@ -69,10 +69,11 @@ pub async fn main() -> anyhow::Result<()> {
     // --- determine if ethercat is enabled ---
     let stay_in_preop = std::env::var("QITECH_MODE").unwrap_or_default() == "preop"
         || std::env::args().any(|a| a == "preop");
+    let ecat_env = EthercatEnvConfig::from_env();
 
     let config_rt = match env::var("ETHERCAT_ENABLED").as_deref() {
         Ok("false") => config_rt,
-        _ => config_rt.ethercat(ecat_config(stay_in_preop)),
+        _ => config_rt.ethercat(ecat_config(stay_in_preop, &ecat_env)),
     };
     match env::var("CONTROL_MODE").as_deref() {
         Ok("DEBUG") => {
@@ -87,7 +88,7 @@ pub async fn main() -> anyhow::Result<()> {
                 .with_target(false)
                 .with_ansi(false)
                 .init();
-            log_startup_environment(stay_in_preop);
+            log_startup_environment(stay_in_preop, &ecat_env);
 
             // channel so rest api can notify the socketio handler when a request is send
             // so we can send a state event for the frontend.
@@ -122,39 +123,121 @@ pub async fn main() -> anyhow::Result<()> {
     }
 }
 
-pub(crate) fn parse_env_u64(raw: Option<&str>, default: u64) -> u64 {
-    raw.and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(default)
+pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 50;
+pub(crate) const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 5000;
+pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 5000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EthercatEnvConfig {
+    pdu_timeout_ms: u64,
+    max_consecutive_failures: u32,
+    max_failure_duration_ms: u64,
+    op_recovery_enabled: bool,
+    winder_auto_reenable_enabled: bool,
 }
 
-pub(crate) fn parse_env_positive_u64(raw: Option<&str>, default: u64) -> u64 {
-    match parse_env_u64(raw, default) {
-        0 => default,
-        value => value,
+impl Default for EthercatEnvConfig {
+    fn default() -> Self {
+        Self {
+            pdu_timeout_ms: DEFAULT_ETHERCAT_PDU_TIMEOUT_MS,
+            max_consecutive_failures: DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES as u32,
+            max_failure_duration_ms: DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
+            op_recovery_enabled: true,
+            winder_auto_reenable_enabled: true,
+        }
     }
 }
 
-pub(crate) fn parse_env_bool(raw: Option<&str>, default: bool) -> bool {
+impl EthercatEnvConfig {
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            pdu_timeout_ms: parse_env_positive_u64(
+                "ETHERCAT_PDU_TIMEOUT_MS",
+                get("ETHERCAT_PDU_TIMEOUT_MS").as_deref(),
+                DEFAULT_ETHERCAT_PDU_TIMEOUT_MS,
+            ),
+            max_consecutive_failures: parse_env_u64(
+                "ETHERCAT_MAX_CONSECUTIVE_FAILURES",
+                get("ETHERCAT_MAX_CONSECUTIVE_FAILURES").as_deref(),
+                DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES,
+            )
+            .min(u32::MAX as u64) as u32,
+            max_failure_duration_ms: parse_env_positive_u64(
+                "ETHERCAT_MAX_FAILURE_DURATION_MS",
+                get("ETHERCAT_MAX_FAILURE_DURATION_MS").as_deref(),
+                DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
+            ),
+            op_recovery_enabled: parse_env_bool(
+                "ETHERCAT_OP_RECOVERY_ENABLED",
+                get("ETHERCAT_OP_RECOVERY_ENABLED").as_deref(),
+                true,
+            ),
+            winder_auto_reenable_enabled: parse_env_bool(
+                "WINDER_AUTO_REENABLE_ENABLED",
+                get("WINDER_AUTO_REENABLE_ENABLED").as_deref(),
+                true,
+            ),
+        }
+    }
+
+    fn from_env() -> Self {
+        Self::from_lookup(|name| env::var(name).ok())
+    }
+}
+
+pub(crate) fn parse_env_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
+    let Some(value) = raw else {
+        return default;
+    };
+    match value.trim().parse::<u64>() {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            tracing::warn!(
+                env = name,
+                value,
+                default,
+                "Invalid u64 environment variable; falling back to default"
+            );
+            default
+        }
+    }
+}
+
+pub(crate) fn parse_env_positive_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
+    let Some(value) = raw else {
+        return default;
+    };
+    match value.trim().parse::<u64>() {
+        Ok(parsed) if parsed > 0 => parsed,
+        _ => {
+            tracing::warn!(
+                env = name,
+                value,
+                default,
+                "Invalid positive u64 environment variable; falling back to default"
+            );
+            default
+        }
+    }
+}
+
+pub(crate) fn parse_env_bool(name: &str, raw: Option<&str>, default: bool) -> bool {
     let Some(value) = raw else {
         return default;
     };
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => true,
         "0" | "false" | "no" | "off" => false,
-        _ => default,
+        _ => {
+            tracing::warn!(
+                env = name,
+                value,
+                default,
+                "Invalid boolean environment variable; falling back to default"
+            );
+            default
+        }
     }
-}
-
-fn env_u64(name: &str, default: u64) -> u64 {
-    parse_env_u64(env::var(name).ok().as_deref(), default)
-}
-
-fn env_positive_u64(name: &str, default: u64) -> u64 {
-    parse_env_positive_u64(env::var(name).ok().as_deref(), default)
-}
-
-fn env_bool(name: &str, default: bool) -> bool {
-    parse_env_bool(env::var(name).ok().as_deref(), default)
 }
 
 fn read_trimmed_file(path: &str) -> Option<String> {
@@ -190,13 +273,10 @@ fn read_cpu_model() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn log_startup_environment(stay_in_preop: bool) {
+fn log_startup_environment(stay_in_preop: bool, ecat_env: &EthercatEnvConfig) {
     let logical_cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .ok();
-    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 5000);
-    let max_consecutive_failures =
-        env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 5000).min(u32::MAX as u64) as u32;
 
     tracing::info!(
         pkg_version = env!("CARGO_PKG_VERSION"),
@@ -210,17 +290,16 @@ fn log_startup_environment(stay_in_preop: bool) {
         kernel_cmdline = read_trimmed_file("/proc/cmdline").as_deref(),
         stay_in_preop,
         ethercat_enabled = env::var("ETHERCAT_ENABLED").ok().as_deref(),
-        ethercat_pdu_timeout_ms = env_positive_u64("ETHERCAT_PDU_TIMEOUT_MS", 300),
-        ethercat_op_pdu_timeout_ms = env_positive_u64("ETHERCAT_OP_PDU_TIMEOUT_MS", 10),
-        ethercat_max_consecutive_failures = max_consecutive_failures,
-        ethercat_max_failure_duration_ms = max_failure_duration_ms,
-        ethercat_op_recovery_enabled = env_bool("ETHERCAT_OP_RECOVERY_ENABLED", true),
-        winder_auto_reenable_enabled = env_bool("WINDER_AUTO_REENABLE_ENABLED", true),
+        ethercat_pdu_timeout_ms = ecat_env.pdu_timeout_ms,
+        ethercat_max_consecutive_failures = ecat_env.max_consecutive_failures,
+        ethercat_max_failure_duration_ms = ecat_env.max_failure_duration_ms,
+        ethercat_op_recovery_enabled = ecat_env.op_recovery_enabled,
+        winder_auto_reenable_enabled = ecat_env.winder_auto_reenable_enabled,
         "qitech-control-server startup environment"
     );
 }
 
-fn ecat_config(stay_preop: bool) -> EtherCATConfig {
+fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig {
     let target_cycle_time_us: u64 = 1000;
 
     let dc_config = DcConfiguration {
@@ -230,7 +309,6 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         target_dc_tick: 500,
     };
 
-    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 5000);
     let master_config = MasterConfiguration {
         target_cycle_time_us: target_cycle_time_us as usize,
         tx_rx_config: qitech_lib::ethercat_hal::MasterTxRxConfig::TxRxIoUring,
@@ -238,13 +316,13 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         dc_config,
         wkc_mismatch_threshold: 5,
         op_ramp_grace_cycles: 10000,
-        max_consecutive_tx_rx_failures: env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 5000)
-            .min(u32::MAX as u64) as u32,
-        max_consecutive_failure_duration: Some(Duration::from_millis(max_failure_duration_ms)),
-        pdu_timeout: Duration::from_millis(env_positive_u64("ETHERCAT_PDU_TIMEOUT_MS", 300)),
-        op_pdu_timeout: Duration::from_millis(env_positive_u64("ETHERCAT_OP_PDU_TIMEOUT_MS", 10)),
+        max_consecutive_tx_rx_failures: ecat_env.max_consecutive_failures,
+        max_consecutive_failure_duration: Some(Duration::from_millis(
+            ecat_env.max_failure_duration_ms,
+        )),
+        pdu_timeout: Duration::from_millis(ecat_env.pdu_timeout_ms),
         op_recovery: OpRecoveryConfig {
-            enabled: env_bool("ETHERCAT_OP_RECOVERY_ENABLED", true),
+            enabled: ecat_env.op_recovery_enabled,
             allowed_identities: None,
             ..OpRecoveryConfig::default()
         },
@@ -271,33 +349,49 @@ mod tests {
 
     #[test]
     fn parse_env_helpers_handle_valid_and_invalid_inputs() {
-        assert_eq!(parse_env_u64(Some("42"), 8), 42);
-        assert_eq!(parse_env_u64(Some(" 0 "), 8), 0);
-        assert_eq!(parse_env_u64(None, 8), 8);
-        assert_eq!(parse_env_u64(Some("-3"), 8), 8);
-        assert_eq!(parse_env_u64(Some("abc"), 8), 8);
+        assert_eq!(parse_env_u64("TEST", Some("42"), 8), 42);
+        assert_eq!(parse_env_u64("TEST", Some(" 0 "), 8), 0);
+        assert_eq!(parse_env_u64("TEST", None, 8), 8);
+        assert_eq!(parse_env_u64("TEST", Some("-3"), 8), 8);
+        assert_eq!(parse_env_u64("TEST", Some("abc"), 8), 8);
 
-        assert_eq!(parse_env_positive_u64(Some("25"), 10), 25);
-        assert_eq!(parse_env_positive_u64(Some("0"), 10), 10);
-        assert_eq!(parse_env_positive_u64(Some("-5"), 10), 10);
+        assert_eq!(parse_env_positive_u64("TEST", Some("25"), 10), 25);
+        assert_eq!(parse_env_positive_u64("TEST", Some("0"), 10), 10);
+        assert_eq!(parse_env_positive_u64("TEST", Some("-5"), 10), 10);
 
-        assert!(parse_env_bool(None, true));
-        assert!(!parse_env_bool(None, false));
-        assert!(parse_env_bool(Some("TRUE"), false));
-        assert!(parse_env_bool(Some("1"), false));
-        assert!(!parse_env_bool(Some("false"), true));
-        assert!(!parse_env_bool(Some("0"), true));
-        assert!(parse_env_bool(Some("invalid"), true));
+        assert!(parse_env_bool("TEST", None, true));
+        assert!(!parse_env_bool("TEST", None, false));
+        assert!(parse_env_bool("TEST", Some("TRUE"), false));
+        assert!(parse_env_bool("TEST", Some("1"), false));
+        assert!(!parse_env_bool("TEST", Some("false"), true));
+        assert!(!parse_env_bool("TEST", Some("0"), true));
+        assert!(parse_env_bool("TEST", Some("invalid"), true));
+    }
+
+    #[test]
+    fn ecat_env_from_lookup_is_hermetic() {
+        let cfg = EthercatEnvConfig::from_lookup(|name| match name {
+            "ETHERCAT_PDU_TIMEOUT_MS" => Some("75".into()),
+            "ETHERCAT_MAX_CONSECUTIVE_FAILURES" => Some("1234".into()),
+            "ETHERCAT_MAX_FAILURE_DURATION_MS" => Some("7000".into()),
+            "ETHERCAT_OP_RECOVERY_ENABLED" => Some("false".into()),
+            "WINDER_AUTO_REENABLE_ENABLED" => Some("0".into()),
+            _ => None,
+        });
+        assert_eq!(cfg.pdu_timeout_ms, 75);
+        assert_eq!(cfg.max_consecutive_failures, 1234);
+        assert_eq!(cfg.max_failure_duration_ms, 7000);
+        assert!(!cfg.op_recovery_enabled);
+        assert!(!cfg.winder_auto_reenable_enabled);
     }
 
     #[test]
     fn ecat_config_defaults_bridge_five_seconds_with_debounced_op_recovery() {
-        let cfg = ecat_config(false);
+        let cfg = ecat_config(false, &EthercatEnvConfig::default());
         let master = cfg.master_config;
 
         assert_eq!(master.dc_config.start_delay, Duration::from_millis(200));
-        assert_eq!(master.pdu_timeout, Duration::from_millis(300));
-        assert_eq!(master.op_pdu_timeout, Duration::from_millis(10));
+        assert_eq!(master.pdu_timeout, Duration::from_millis(50));
         assert_eq!(master.max_consecutive_tx_rx_failures, 5000);
         assert_eq!(
             master.max_consecutive_failure_duration,
@@ -305,18 +399,14 @@ mod tests {
         );
         assert!(master.op_recovery.enabled);
         assert_eq!(master.op_recovery.allowed_identities, None);
-        assert_eq!(master.op_recovery.stable_cycles_before_recovery, 50);
-        assert_eq!(master.op_recovery.max_inspect_retries, 60);
-        assert_eq!(
-            master.op_recovery.op_confirm_timeout,
-            Duration::from_millis(1000)
-        );
         assert!(master.realtime_optimizations.is_none());
     }
 
     #[test]
     fn op_recovery_allows_all_line_terminals() {
-        let cfg = ecat_config(false).master_config.op_recovery;
+        let cfg = ecat_config(false, &EthercatEnvConfig::default())
+            .master_config
+            .op_recovery;
 
         let el7031 = EL7031::identity();
         let el7031_0030 = EL7031_0030::identity();

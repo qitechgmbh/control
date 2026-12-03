@@ -38,6 +38,11 @@ impl SpeedAlgorithmMinMax {
 }
 
 impl SpeedAlgorithmMinMax {
+    pub fn reset(&mut self) {
+        self.speed_time_window = MovingTimeWindow::new(std::time::Duration::from_secs(5), 10);
+        self.acceleration_controller.reset(AngularVelocity::ZERO);
+    }
+
     pub fn compute(&mut self, input: SpeedAlgorithmInput) -> AngularVelocity {
         let speed = match input.enabled {
             true => self.compute_raw(&input),

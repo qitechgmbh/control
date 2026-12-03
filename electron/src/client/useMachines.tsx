@@ -30,10 +30,13 @@ export function useMachines(): UseMachine[] {
           const machinePreset = getMachineProperties(
             machine.machine_identification_unique.machine_identification,
           );
+          if (!machinePreset) {
+            return undefined;
+          }
           const vendorPreset = getVendorProperties(
-            machinePreset!.machine_identification.vendor,
+            machinePreset.machine_identification.vendor,
           );
-          if (!machinePreset || !vendorPreset) {
+          if (!vendorPreset) {
             return undefined;
           }
           return {

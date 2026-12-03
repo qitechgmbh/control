@@ -136,14 +136,25 @@ impl Spool {
                     "Failed to zero spool velocity on stepper rising-edge re-enable"
                 );
             }
-            tracing::info!(
-                "Reset spool velocity ramp to zero after stepper rising-edge re-enable"
-            );
+            tracing::info!("Reset spool velocity ramp to zero after stepper rising-edge re-enable");
         }
         outcome.trip_reason
     }
 
+    fn is_drive_ready(&self) -> bool {
+        let dev = self.device.borrow();
+        if !StepperVelocityEL70x1Device::is_bus_operational(&*dev) {
+            return false;
+        }
+        dev.get_input(Self::PORT)
+            .map(|input| input.ready && !input.error)
+            .unwrap_or(false)
+    }
+
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
+        if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
+            return;
+        }
         self.speed_controller.update(dt, puller, tension_arm);
         self.update_progress(dt, puller);
         self.sync();

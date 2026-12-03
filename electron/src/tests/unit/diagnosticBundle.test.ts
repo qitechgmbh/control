@@ -29,11 +29,31 @@ describe("diagnostic-bundle", () => {
         isDirectory: () => target === "/run/media/qitech/QITECH_USB",
       }),
       accessSync: () => undefined,
+      readProcMounts: () =>
+        "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
     });
 
     expect(resolved).toBe(
       "/run/media/qitech/QITECH_USB/qitech_diagnostics_2026-12-02_14-30-00.log",
     );
+  });
+
+  it("ignores stale unmounted directories under /run/media when not in /proc/mounts", () => {
+    const dt = new Date(2026, 11, 2, 14, 30, 0);
+    const tree: Record<string, string[]> = {
+      "/run/media/qitech": ["STALE_DIR"],
+    };
+
+    const resolved = resolvePreferredExportPath(dt, {
+      platform: "linux",
+      username: "qitech",
+      readdirSync: (dir) => tree[dir] ?? [],
+      statSync: () => ({ isDirectory: () => true }),
+      accessSync: () => undefined,
+      readProcMounts: () => "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
+    });
+
+    expect(resolved).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
   });
 
   it("falls back to bare filename when no writable USB drive is mounted", () => {
@@ -46,12 +66,13 @@ describe("diagnostic-bundle", () => {
       accessSync: () => {
         throw new Error("EACCES");
       },
+      readProcMounts: () => "",
     });
 
     expect(resolved).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
   });
 
-  it("sanitizes credentials in git URLs and secret environment variables", () => {
+  it("sanitizes credentials in git URLs, env lines, and systemctl show Environment=", () => {
     expect(
       sanitizeGitUrl("https://ghp_secret123@github.com/qitech/control"),
     ).toBe("https://github.com/qitech/control");
@@ -61,6 +82,7 @@ describe("diagnostic-bundle", () => {
       "GITHUB_TOKEN=ghp_supersecret",
       "QITECH_OS_GIT_URL=https://user:pass@github.com/qitechgmbh/control.git",
       "API_KEY=12345",
+      'Environment=FOO=1 SECRET_TOKEN=xyz "API_KEY=abc def" BAR=2',
     ].join("\n");
 
     const clean = sanitizeSensitiveText(raw);
@@ -70,8 +92,13 @@ describe("diagnostic-bundle", () => {
       "QITECH_OS_GIT_URL=https://github.com/qitechgmbh/control.git",
     );
     expect(clean).toContain("API_KEY=<REDACTED>");
+    expect(clean).toContain(
+      'Environment=FOO=1 SECRET_TOKEN=<REDACTED> "API_KEY=<REDACTED>" BAR=2',
+    );
     expect(clean).not.toContain("ghp_supersecret");
     expect(clean).not.toContain("user:pass");
+    expect(clean).not.toContain("xyz");
+    expect(clean).not.toContain("abc def");
   });
 
   it("assembles all diagnostic sections and falls back cleanly on command failures", async () => {

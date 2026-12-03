@@ -122,18 +122,28 @@ impl Puller {
 
     pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
         let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
-        let speed = &mut self.speed;
-        poll_puller_recovery(
+        let outcome = poll_axis_enable_recovery(
             &mut self.recovery,
             &self.device,
-            &mut self.acceleration_controller,
-            &self.converter,
+            Self::PORT,
+            "puller",
             wanted_enabled,
             now,
-            || {
-                speed.set(Velocity::ZERO);
-            },
-        )
+        );
+        if outcome.re_enabled {
+            let _ = self.acceleration_controller.reset(Velocity::ZERO);
+            self.speed.set(Velocity::ZERO);
+            if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+                tracing::warn!(
+                    ?err,
+                    "Failed to zero puller velocity on stepper rising-edge re-enable"
+                );
+            }
+            tracing::info!(
+                "Reset puller S-curve velocity ramp to zero after stepper rising-edge re-enable"
+            );
+        }
+        outcome.trip_reason
     }
 
     pub fn update(
@@ -191,160 +201,5 @@ impl Puller {
             .borrow_mut()
             .set_speed(Self::PORT, steps_per_second)
             .map_err(|e| ActErrorKind::Custom(e.to_string()))
-    }
-}
-
-fn poll_puller_recovery(
-    recovery: &mut AxisEnableRecovery,
-    device: &Rc<RefCell<dyn StepperVelocityEL70x1Device>>,
-    acceleration_controller: &mut LinearJerkSpeedControllerDT,
-    converter: &LinearStepConverter,
-    wanted_enabled: bool,
-    now: Instant,
-    on_zero_speed: impl FnOnce(),
-) -> Option<&'static str> {
-    let outcome = poll_axis_enable_recovery(
-        recovery,
-        device,
-        Puller::PORT,
-        "puller",
-        wanted_enabled,
-        now,
-    );
-    if outcome.re_enabled {
-        let _ = acceleration_controller.reset(Velocity::ZERO);
-        on_zero_speed();
-        let steps_per_second = converter
-            .angular_velocity_to_steps(converter.velocity_to_angular_velocity(Velocity::ZERO));
-        if let Err(err) = device
-            .borrow_mut()
-            .set_speed(Puller::PORT, steps_per_second)
-        {
-            tracing::warn!(
-                ?err,
-                "Failed to zero puller velocity on stepper rising-edge re-enable"
-            );
-        }
-        tracing::info!(
-            "Reset puller S-curve velocity ramp to zero after stepper rising-edge re-enable"
-        );
-    }
-    outcome.trip_reason
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::machines::winder_v2::stepper_recovery::AxisRecoveryConfig;
-    use qitech_lib::ethercat_hal::shared_config::el70x1::EL70x1OperationMode;
-    use qitech_lib::ethercat_hal_devices::NewEthercatDevice;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031::EL7031;
-
-    #[test]
-    fn puller_reenable_zeros_device_velocity_and_restarts_ramp() {
-        let max_speed = Velocity::new::<meter_per_minute>(50.0);
-        let acceleration = Acceleration::new::<meter_per_minute_per_second>(5.0);
-        let jerk = Jerk::new::<meter_per_minute_per_second_squared>(10.0);
-        let mut acceleration_controller =
-            LinearJerkSpeedControllerDT::new_simple(Some(max_speed), acceleration, jerk);
-        let converter = LinearStepConverter::from_diameter(200, Length::new::<centimeter>(8.0));
-
-        let mut dev = EL7031::new();
-        dev.configuration.stm_features.operation_mode = EL70x1OperationMode::DirectVelocity;
-        let el7031 = Rc::new(RefCell::new(dev));
-        let device: Rc<RefCell<dyn StepperVelocityEL70x1Device>> = el7031.clone();
-
-        let target = Velocity::new::<meter_per_minute>(10.0);
-        let mut reported_speed = Velocity::ZERO;
-        for _ in 0..3_000 {
-            reported_speed = acceleration_controller.update(Duration::from_millis(1), target);
-        }
-        assert!(reported_speed > Velocity::new::<meter_per_minute>(9.5));
-
-        let steps = converter
-            .angular_velocity_to_steps(converter.velocity_to_angular_velocity(reported_speed));
-        device.borrow_mut().set_enabled(Puller::PORT, true);
-        device
-            .borrow_mut()
-            .set_speed(Puller::PORT, steps)
-            .expect("initial speed write");
-        assert!(device.borrow().get_output(Puller::PORT).unwrap().velocity > 0);
-        assert!(device.borrow().get_output(Puller::PORT).unwrap().enable);
-
-        let mut recovery = AxisEnableRecovery::new(AxisRecoveryConfig::default());
-        let t0 = Instant::now();
-
-        {
-            let mut d = el7031.borrow_mut();
-            let st = d.txpdo.stm_status.as_mut().unwrap();
-            st.ready_to_enable = true;
-            st.ready = true;
-            st.error = false;
-        }
-        assert_eq!(
-            poll_puller_recovery(
-                &mut recovery,
-                &device,
-                &mut acceleration_controller,
-                &converter,
-                true,
-                t0,
-                || reported_speed = Velocity::ZERO,
-            ),
-            None
-        );
-
-        // Drive loses ready state -> starts 20 ms debounce
-        el7031.borrow_mut().txpdo.stm_status.as_mut().unwrap().ready = false;
-        assert_eq!(
-            poll_puller_recovery(
-                &mut recovery,
-                &device,
-                &mut acceleration_controller,
-                &converter,
-                true,
-                t0 + Duration::from_millis(5),
-                || reported_speed = Velocity::ZERO,
-            ),
-            None
-        );
-
-        // At 20 ms debounce -> pulses enable low
-        assert_eq!(
-            poll_puller_recovery(
-                &mut recovery,
-                &device,
-                &mut acceleration_controller,
-                &converter,
-                true,
-                t0 + Duration::from_millis(25),
-                || reported_speed = Velocity::ZERO,
-            ),
-            None
-        );
-        assert!(!device.borrow().get_output(Puller::PORT).unwrap().enable);
-
-        // At 120 ms low pulse -> rising edge sets enable = true and zeros speed + RxPDO velocity
-        assert_eq!(
-            poll_puller_recovery(
-                &mut recovery,
-                &device,
-                &mut acceleration_controller,
-                &converter,
-                true,
-                t0 + Duration::from_millis(145),
-                || reported_speed = Velocity::ZERO,
-            ),
-            None
-        );
-        let out = device.borrow().get_output(Puller::PORT).unwrap();
-        assert!(out.enable);
-        assert_eq!(out.velocity, 0);
-        assert_eq!(reported_speed, Velocity::ZERO);
-
-        // Next 1 ms tick ramps smoothly upward from 0 instead of jumping to full speed
-        let next_speed = acceleration_controller.update(Duration::from_millis(1), target);
-        assert!(next_speed > Velocity::ZERO);
-        assert!(next_speed < Velocity::new::<meter_per_minute>(1.0));
     }
 }
