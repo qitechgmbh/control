@@ -590,6 +590,17 @@ export const aquapath1: MachineProperties = {
   ],
 };
 
+/** 2026 Aquapath: same terminals, but the left reservoir has no heater. */
+export const aquapath2: MachineProperties = {
+  ...aquapath1,
+  version: "V2",
+  slug: "aquapath2",
+  machine_identification: {
+    vendor: VENDOR_QITECH,
+    machine: 0x000b,
+  },
+};
+
 export const testmachine: MachineProperties = {
   name: "TestMachine",
   version: "V1",
@@ -1037,6 +1048,7 @@ export const machineProperties: MachineProperties[] = [
   buffer1,
   wagoPower1,
   aquapath1,
+  aquapath2,
   testmachine,
   analogInputTestMachine,
   wagoAiTestMachine,

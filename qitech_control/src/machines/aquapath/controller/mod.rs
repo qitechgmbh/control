@@ -55,7 +55,8 @@ pub struct ControllerHardware {
     pub fan: Rc<RefCell<dyn AnalogOutputDevice>>,
     pub sensor: Rc<RefCell<dyn AnalogInputDevice>>,
     pub pump_relay_port: usize,
-    pub heating_relay_port: usize,
+    /// `None` for a loop without a heating element: it can only cool.
+    pub heating_relay_port: Option<usize>,
     pub cooling_relay_port: usize,
     pub fan_port: usize,
     pub flow_sensor_port: usize,
@@ -107,7 +108,9 @@ impl Controller {
         );
 
         let heater = HeaterController::new(
-            DwellRelay::new(hardware.relays.clone(), hardware.heating_relay_port, now),
+            hardware
+                .heating_relay_port
+                .map(|port| DwellRelay::new(hardware.relays.clone(), port, now)),
             gains,
             now,
         );
@@ -167,6 +170,11 @@ impl Controller {
         self.pump.flow()
     }
 
+    /// Whether this loop has a heating element at all.
+    pub fn can_heat(&self) -> bool {
+        self.heater.is_installed()
+    }
+
     pub fn is_heating(&self) -> bool {
         self.heater.is_on()
     }
@@ -197,8 +205,10 @@ impl Controller {
         self.pump.allow();
     }
 
+    /// A loop without a heating element never gets permission, which keeps it out of
+    /// every heating path (startup wait included) and leaves it cooling only.
     pub fn allow_heating(&mut self) {
-        self.heating_allowed = true;
+        self.heating_allowed = self.can_heat();
     }
 
     pub fn disallow_heating(&mut self) {
