@@ -12,7 +12,7 @@ export default function registerListeners(mainWindow: BrowserWindow) {
   addThemeEventListeners();
   addEnvironmentEventListeners();
   addUpdateEventListeners();
-  addTroubleshootEventListeners();
+  addTroubleshootEventListeners(mainWindow);
   addNixOSEventListeners();
   addExportEventListeners();
 }

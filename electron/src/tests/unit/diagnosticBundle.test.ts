@@ -105,7 +105,8 @@ describe("diagnostic-bundle", () => {
         calls.push(`${command} ${args.join(" ")}`);
         if (
           command === "sudo" &&
-          args[0] === "journalctl" &&
+          args[0] === "-n" &&
+          args[1] === "journalctl" &&
           args.includes("-k")
         ) {
           return {
@@ -115,7 +116,8 @@ describe("diagnostic-bundle", () => {
         }
         if (
           command === "sudo" &&
-          args[0] === "journalctl" &&
+          args[0] === "-n" &&
+          args[1] === "journalctl" &&
           args.includes("-b")
         ) {
           return {
@@ -124,7 +126,12 @@ describe("diagnostic-bundle", () => {
               "2026-12-02T09:59:01 qitech-control-server: EtherCAT master reached all-OP",
           };
         }
-        if (command === "sudo" && args[1] === "show-environment") {
+        if (
+          command === "sudo" &&
+          args[0] === "-n" &&
+          args[1] === "systemctl" &&
+          args[2] === "show-environment"
+        ) {
           return {
             ok: true,
             output: "ETHERCAT_ENABLED=true\nSECRET_TOKEN=leakme",
@@ -162,11 +169,15 @@ describe("diagnostic-bundle", () => {
     expect(bundle).toContain(
       "/sys/fs/cgroup/user.slice/cpuset.cpus.effective: 0-2",
     );
+    expect(bundle).toContain("--- ethtool enp2s0 ---");
+    expect(bundle).toContain("--- ethtool --show-eee enp2s0 ---");
     expect(bundle).toContain("EtherCAT master reached all-OP");
     expect(
       calls.some((c) =>
-        c.startsWith("sudo journalctl -u qitech-control-server -b"),
+        c.startsWith("sudo -n journalctl -u qitech-control-server -b"),
       ),
     ).toBe(true);
+    expect(calls).toContain("ethtool enp2s0");
+    expect(calls).toContain("ethtool --show-eee enp2s0");
   });
 });

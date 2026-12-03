@@ -1,5 +1,6 @@
 import { OutsideCorner } from "@/components/OutsideCorner";
-import { useMachines } from "@/client/useMachines";
+import { useErroredMachines, useMachines } from "@/client/useMachines";
+import { useSocketioStore } from "@/client/socketioStore";
 import { useOnSubpath } from "@/lib/useOnSubpath";
 import {
   Link,
@@ -63,6 +64,8 @@ export function useSidebarlessWidth() {
 
 export function SidebarLayout() {
   const machines = useMachines();
+  const erroredMachines = useErroredMachines();
+  const backendConnected = useSocketioStore((s) => s.backendConnected);
   const router = useRouter();
   const routerState = useRouterState();
   const { machines: machinesEvent } = useMainNamespace();
@@ -115,6 +118,12 @@ export function SidebarLayout() {
       title: machine.name,
       icon: machine.icon,
     })),
+    ...erroredMachines.map((machine) => ({
+      link: "/_sidebar/setup/machines",
+      activeLink: "/_sidebar/setup/machines",
+      title: `${machine.name} (Error)`,
+      icon: "lu:AlertTriangle" as IconName,
+    })),
     {
       link: "/_sidebar/setup/ethercat",
       activeLink: "/_sidebar/setup",
@@ -122,6 +131,12 @@ export function SidebarLayout() {
       icon: "lu:Settings2",
     },
   ];
+
+  const statusNotice = !backendConnected
+    ? "EtherCAT restarting…"
+    : !machinesEvent?.data
+      ? "Initializing EtherCAT…"
+      : null;
 
   // width measuring
   const outletRef = React.useRef<HTMLDivElement>(null);
@@ -154,10 +169,15 @@ export function SidebarLayout() {
         </div>
         <div className="flex flex-col gap-2">
           {items.map((item, index) => (
-            <Fragment key={item.link}>
+            <Fragment key={`${item.link}-${item.title}-${index}`}>
               <SidebarItem {...item} isFirst={index === 0} />
             </Fragment>
           ))}
+          {statusNotice && (
+            <div className="mx-2 rounded-lg bg-amber-100 px-3 py-2 text-center text-xs font-medium text-amber-900">
+              {statusNotice}
+            </div>
+          )}
         </div>
       </div>
       <div className="ml-48" ref={outletRef}>

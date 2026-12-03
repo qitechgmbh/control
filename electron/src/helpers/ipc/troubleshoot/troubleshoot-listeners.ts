@@ -1,4 +1,4 @@
-import { ipcMain, dialog } from "electron";
+import { BrowserWindow, ipcMain, dialog } from "electron";
 import { spawn, exec } from "child_process";
 import {
   TROUBLESHOOT_REBOOT_HMI,
@@ -18,10 +18,10 @@ import {
 
 import fs from "fs";
 
-export function addTroubleshootEventListeners() {
+export function addTroubleshootEventListeners(mainWindow: BrowserWindow) {
   ipcMain.handle(TROUBLESHOOT_REBOOT_HMI, async () => {
     try {
-      spawn("sudo", ["reboot"], { shell: true });
+      spawn("sudo", ["-n", "reboot"], { shell: false, stdio: "ignore" });
       return { success: true };
     } catch (error) {
       console.error("Failed to reboot HMI:", error);
@@ -37,11 +37,12 @@ export function addTroubleshootEventListeners() {
       const process = spawn(
         "sudo",
         [
+          "-n",
           "bash",
           "-c",
           "systemctl set-environment QITECH_MODE=preop && systemctl restart qitech-control-server",
         ],
-        { shell: false },
+        { shell: false, stdio: "ignore" },
       );
 
       return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -70,11 +71,12 @@ export function addTroubleshootEventListeners() {
       const process = spawn(
         "sudo",
         [
+          "-n",
           "bash",
           "-c",
           "systemctl unset-environment QITECH_MODE && systemctl restart qitech-control-server",
         ],
-        { shell: false },
+        { shell: false, stdio: "ignore" },
       );
 
       return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -124,11 +126,12 @@ export function addTroubleshootEventListeners() {
         const process = spawn(
           "sudo",
           [
+            "-n",
             "bash",
             "-c",
             `systemctl set-environment ETHERCAT_ENABLED=${value} && systemctl restart qitech-control-server`,
           ],
-          { shell: false },
+          { shell: false, stdio: "ignore" },
         );
 
         return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -157,10 +160,9 @@ export function addTroubleshootEventListeners() {
     TROUBLESHOOT_EXPORT_LOGS,
     async (_event, uiSnapshot?: string): Promise<SaveFileResult> => {
       try {
-        const now = new Date();
-        const defaultPath = resolvePreferredExportPath(now);
+        const defaultPath = resolvePreferredExportPath(new Date());
 
-        const { canceled, filePath } = await dialog.showSaveDialog({
+        const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
           title: "Export Diagnostic Bundle",
           defaultPath,
           filters: [{ name: "Log Files", extensions: ["log"] }],
@@ -170,18 +172,19 @@ export function addTroubleshootEventListeners() {
           return { success: false, error: "Export cancelled by user" };
         }
 
+        const collectedAt = new Date();
         const bundle = await collectDiagnosticBundle({
           uiSnapshot,
-          now,
+          now: collectedAt,
           environmentInfo,
         });
 
-        const fd = fs.openSync(filePath, "w");
+        const handle = await fs.promises.open(filePath, "w");
         try {
-          fs.writeFileSync(fd, bundle, "utf8");
-          fs.fsyncSync(fd);
+          await handle.writeFile(bundle, "utf8");
+          await handle.sync();
         } finally {
-          fs.closeSync(fd);
+          await handle.close();
         }
 
         const mountPath = getRemovableVolumeRoot(filePath);

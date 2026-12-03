@@ -139,6 +139,23 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
 }
 
 // --- hardware ---
+fn check_sdo_writes<I: std::fmt::Debug, E: std::fmt::Display>(
+    device_name: &str,
+    failed_writes: Vec<(I, E)>,
+) -> BuildResult<()> {
+    if failed_writes.is_empty() {
+        return Ok(());
+    }
+    let summary = failed_writes
+        .into_iter()
+        .map(|(idx, err)| format!("{idx:?}: {err}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(BuildError::EtherCATConfigureError(format!(
+        "{device_name} SDO write errors: {summary}"
+    )))
+}
+
 fn init_ek1100(ctx: &BuildContext) -> BuildResult<()> {
     ctx.find_ethercat_device_and_addr::<EK1100>(0)?;
     Ok(())
@@ -168,9 +185,10 @@ fn init_el7031_0030(
         ..Default::default()
     };
 
-    interface
+    let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    check_sdo_writes("EL7031-0030", failed_writes)?;
 
     interface
         .enable_dc_sync0(addr)
@@ -198,9 +216,10 @@ fn init_el7041(
         ..Default::default()
     };
 
-    interface
+    let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    check_sdo_writes("EL7041-0052", failed_writes)?;
     dev.borrow_mut().set_config(config);
 
     interface
@@ -230,9 +249,10 @@ fn init_el7031(
         ..Default::default()
     };
 
-    interface
+    let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    check_sdo_writes("EL7031", failed_writes)?;
     dev.borrow_mut().set_config(config);
 
     interface
@@ -263,9 +283,10 @@ fn init_el7031_0030_spool(
         ..Default::default()
     };
 
-    interface
+    let failed_writes = interface
         .write_configuration(addr, &config, Duration::from_secs(4))
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
+    check_sdo_writes("EL7031-0030", failed_writes)?;
     dev.borrow_mut().set_config(config);
     interface
         .enable_dc_sync0(addr)

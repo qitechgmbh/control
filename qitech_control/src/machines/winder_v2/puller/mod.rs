@@ -324,7 +324,7 @@ mod tests {
         );
         assert!(!device.borrow().get_output(Puller::PORT).unwrap().enable);
 
-        // At 20 ms low pulse -> rising edge sets enable = true and zeros speed + RxPDO velocity
+        // At 120 ms low pulse -> rising edge sets enable = true and zeros speed + RxPDO velocity
         assert_eq!(
             poll_puller_recovery(
                 &mut recovery,
@@ -332,7 +332,7 @@ mod tests {
                 &mut acceleration_controller,
                 &converter,
                 true,
-                t0 + Duration::from_millis(45),
+                t0 + Duration::from_millis(145),
                 || reported_speed = Velocity::ZERO,
             ),
             None

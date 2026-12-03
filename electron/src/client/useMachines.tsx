@@ -51,3 +51,32 @@ export function useMachines(): UseMachine[] {
 
   return [];
 }
+
+export type UseErroredMachine = {
+  machine_identification_unique: MachineIdentificationUnique;
+  name: string;
+  error: string;
+};
+
+export function useErroredMachines(): UseErroredMachine[] {
+  const { machines } = useMainNamespace();
+
+  if (!machines?.data) {
+    return [];
+  }
+
+  return machines.data.machines
+    .filter((machine) => machine.error !== null)
+    .map((machine) => {
+      const machinePreset = getMachineProperties(
+        machine.machine_identification_unique.machine_identification,
+      );
+      return {
+        machine_identification_unique: machine.machine_identification_unique,
+        name:
+          machinePreset?.name ??
+          `Machine #${machine.machine_identification_unique.serial}`,
+        error: machine.error!,
+      };
+    });
+}

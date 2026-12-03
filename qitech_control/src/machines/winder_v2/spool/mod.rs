@@ -119,15 +119,28 @@ impl Spool {
 
     pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
         let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
-        poll_axis_enable_recovery(
+        let outcome = poll_axis_enable_recovery(
             &mut self.recovery,
             &self.device,
             Self::PORT,
             "spool",
             wanted_enabled,
             now,
-        )
-        .trip_reason
+        );
+        if outcome.re_enabled {
+            self.speed_controller.reset_ramp();
+            self.velocity.set(AngularVelocity::ZERO);
+            if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+                tracing::warn!(
+                    ?err,
+                    "Failed to zero spool velocity on stepper rising-edge re-enable"
+                );
+            }
+            tracing::info!(
+                "Reset spool velocity ramp to zero after stepper rising-edge re-enable"
+            );
+        }
+        outcome.trip_reason
     }
 
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {

@@ -221,7 +221,7 @@ export const defaultCommandRunner: CommandRunner = (
   const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       command,
       args,
       {
@@ -245,6 +245,7 @@ export const defaultCommandRunner: CommandRunner = (
         });
       },
     );
+    child.stdin?.end();
   });
 };
 
@@ -292,7 +293,7 @@ async function runJournalctlWithFallback(
   args: string[],
   options?: { timeoutMs?: number; maxBufferBytes?: number },
 ): Promise<string> {
-  const sudoRes = await runCommand("sudo", ["journalctl", ...args], options);
+  const sudoRes = await runCommand("sudo", ["-n", "journalctl", ...args], options);
   if (sudoRes.ok) {
     return sudoRes.output || "(no journal entries)";
   }
@@ -452,11 +453,15 @@ export async function collectDiagnosticBundle(
   );
   const ethtoolBlocks: string[] = [];
   for (const iface of nonLoopbackIfaces) {
-    const [drv, stats] = await Promise.all([
+    const [drv, link, eee, stats] = await Promise.all([
       runOrDescribe(runCommand, "ethtool", ["-i", iface]),
+      runOrDescribe(runCommand, "ethtool", [iface]),
+      runOrDescribe(runCommand, "ethtool", ["--show-eee", iface]),
       runOrDescribe(runCommand, "ethtool", ["-S", iface]),
     ]);
     ethtoolBlocks.push(formatSubBlock(`ethtool -i ${iface}`, drv));
+    ethtoolBlocks.push(formatSubBlock(`ethtool ${iface}`, link));
+    ethtoolBlocks.push(formatSubBlock(`ethtool --show-eee ${iface}`, eee));
     ethtoolBlocks.push(formatSubBlock(`ethtool -S ${iface}`, stats));
   }
 
@@ -476,6 +481,7 @@ export async function collectDiagnosticBundle(
   // Section 3: Service Status & Environment
   const [svcStatus, svcShow, svcEnv] = await Promise.all([
     runOrDescribe(runCommand, "sudo", [
+      "-n",
       "systemctl",
       "status",
       "qitech-control-server",
@@ -483,13 +489,14 @@ export async function collectDiagnosticBundle(
       "-l",
     ]),
     runOrDescribe(runCommand, "sudo", [
+      "-n",
       "systemctl",
       "show",
       "qitech-control-server",
       "-p",
       "ActiveState,SubState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,NRestarts,CPUAffinity,CPUSchedulingPolicy,CPUSchedulingPriority,LimitMEMLOCK,Environment",
     ]),
-    runOrDescribe(runCommand, "sudo", ["systemctl", "show-environment"]),
+    runOrDescribe(runCommand, "sudo", ["-n", "systemctl", "show-environment"]),
   ]);
 
   const section3Parts = [

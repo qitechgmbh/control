@@ -194,9 +194,9 @@ fn log_startup_environment(stay_in_preop: bool) {
     let logical_cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .ok();
-    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 3000);
+    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 5000);
     let max_consecutive_failures =
-        env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 3000).min(u32::MAX as u64) as u32;
+        env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 5000).min(u32::MAX as u64) as u32;
 
     tracing::info!(
         pkg_version = env!("CARGO_PKG_VERSION"),
@@ -224,13 +224,13 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
     let target_cycle_time_us: u64 = 1000;
 
     let dc_config = DcConfiguration {
-        start_delay: Duration::from_millis(100),
+        start_delay: Duration::from_millis(200),
         sync0_period: Duration::from_micros(target_cycle_time_us),
         sync0_shift: Duration::from_micros(target_cycle_time_us / 2),
         target_dc_tick: 500,
     };
 
-    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 3000);
+    let max_failure_duration_ms = env_positive_u64("ETHERCAT_MAX_FAILURE_DURATION_MS", 5000);
     let master_config = MasterConfiguration {
         target_cycle_time_us: target_cycle_time_us as usize,
         tx_rx_config: qitech_lib::ethercat_hal::MasterTxRxConfig::TxRxIoUring,
@@ -238,7 +238,7 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         dc_config,
         wkc_mismatch_threshold: 5,
         op_ramp_grace_cycles: 10000,
-        max_consecutive_tx_rx_failures: env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 3000)
+        max_consecutive_tx_rx_failures: env_u64("ETHERCAT_MAX_CONSECUTIVE_FAILURES", 5000)
             .min(u32::MAX as u64) as u32,
         max_consecutive_failure_duration: Some(Duration::from_millis(max_failure_duration_ms)),
         pdu_timeout: Duration::from_millis(env_positive_u64("ETHERCAT_PDU_TIMEOUT_MS", 300)),
@@ -291,21 +291,26 @@ mod tests {
     }
 
     #[test]
-    fn ecat_config_defaults_bridge_three_seconds_with_debounced_op_recovery() {
+    fn ecat_config_defaults_bridge_five_seconds_with_debounced_op_recovery() {
         let cfg = ecat_config(false);
         let master = cfg.master_config;
 
+        assert_eq!(master.dc_config.start_delay, Duration::from_millis(200));
         assert_eq!(master.pdu_timeout, Duration::from_millis(300));
         assert_eq!(master.op_pdu_timeout, Duration::from_millis(10));
-        assert_eq!(master.max_consecutive_tx_rx_failures, 3000);
+        assert_eq!(master.max_consecutive_tx_rx_failures, 5000);
         assert_eq!(
             master.max_consecutive_failure_duration,
-            Some(Duration::from_secs(3))
+            Some(Duration::from_secs(5))
         );
         assert!(master.op_recovery.enabled);
         assert_eq!(master.op_recovery.allowed_identities, None);
         assert_eq!(master.op_recovery.stable_cycles_before_recovery, 50);
         assert_eq!(master.op_recovery.max_inspect_retries, 60);
+        assert_eq!(
+            master.op_recovery.op_confirm_timeout,
+            Duration::from_millis(1000)
+        );
         assert!(master.realtime_optimizations.is_none());
     }
 

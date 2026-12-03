@@ -19,6 +19,7 @@ pub struct AxisRecoveryConfig {
     pub pulse_low: Duration,
     pub max_continuous_error: Duration,
     pub re_enable_confirm_timeout: Duration,
+    pub max_bus_recovery_wait: Duration,
 }
 
 impl Default for AxisRecoveryConfig {
@@ -28,9 +29,10 @@ impl Default for AxisRecoveryConfig {
             max_attempts: 5,
             window: Duration::from_secs(60),
             debounce: Duration::from_millis(20),
-            pulse_low: Duration::from_millis(20),
+            pulse_low: Duration::from_millis(120),
             max_continuous_error: Duration::from_secs(4),
             re_enable_confirm_timeout: Duration::from_millis(500),
+            max_bus_recovery_wait: Duration::from_secs(6),
         }
     }
 }
@@ -55,6 +57,7 @@ pub struct AxisRecoveryInput {
     pub ready_to_enable: bool,
     pub ready: bool,
     pub error: bool,
+    pub bus_operational: bool,
 }
 
 impl From<&StepperVelocityEL70x1Input> for AxisRecoveryInput {
@@ -63,6 +66,7 @@ impl From<&StepperVelocityEL70x1Input> for AxisRecoveryInput {
             ready_to_enable: input.ready_to_enable,
             ready: input.ready,
             error: input.error,
+            bus_operational: true,
         }
     }
 }
@@ -78,6 +82,7 @@ pub enum AxisRecoveryAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryPhase {
     Idle,
+    WaitingBusOp { since: Instant },
     Debouncing { since: Instant },
     PulsingLow { since: Instant },
     WaitingReady { since: Instant },
@@ -147,6 +152,33 @@ impl AxisEnableRecovery {
             return AxisRecoveryAction::None;
         }
 
+        if self.ever_ready && !input.bus_operational {
+            self.unready_since.get_or_insert(now);
+            self.error_since = None;
+            if !self.config.enabled {
+                self.phase = RecoveryPhase::Idle;
+                return AxisRecoveryAction::TripToStandby {
+                    reason: "stepper left OP (auto re-enable disabled)",
+                };
+            }
+            return match self.phase {
+                RecoveryPhase::WaitingBusOp { since } => {
+                    if now.saturating_duration_since(since) >= self.config.max_bus_recovery_wait {
+                        self.phase = RecoveryPhase::Idle;
+                        AxisRecoveryAction::TripToStandby {
+                            reason: "stepper subdevice stayed out of OP beyond 6s",
+                        }
+                    } else {
+                        AxisRecoveryAction::None
+                    }
+                }
+                _ => {
+                    self.phase = RecoveryPhase::WaitingBusOp { since: now };
+                    AxisRecoveryAction::SetEnabled(false)
+                }
+            };
+        }
+
         if input.error {
             let since = *self.error_since.get_or_insert(now);
             if now.saturating_duration_since(since) > self.config.max_continuous_error {
@@ -159,7 +191,7 @@ impl AxisEnableRecovery {
             self.error_since = None;
         }
 
-        if input.ready && !input.error {
+        if input.bus_operational && input.ready && !input.error {
             if let Some(since) = self.unready_since.take() {
                 self.last_recovered_downtime = Some(now.saturating_duration_since(since));
             }
@@ -198,6 +230,18 @@ impl AxisEnableRecovery {
                 if !input.error && input.ready_to_enable {
                     self.phase = RecoveryPhase::Debouncing { since: now };
                 }
+                AxisRecoveryAction::None
+            }
+            RecoveryPhase::WaitingBusOp { .. } => {
+                self.prune_expired_attempts(now);
+                if self.attempts_in_window(now) >= self.config.max_attempts {
+                    self.phase = RecoveryPhase::Idle;
+                    return AxisRecoveryAction::TripToStandby {
+                        reason: "stepper re-enable circuit breaker tripped",
+                    };
+                }
+                self.record_attempt(now);
+                self.phase = RecoveryPhase::PulsingLow { since: now };
                 AxisRecoveryAction::None
             }
             RecoveryPhase::Debouncing { since } => {
@@ -268,10 +312,15 @@ pub fn poll_axis_enable_recovery(
     wanted_enabled: bool,
     now: Instant,
 ) -> AxisPollOutcome {
-    let Ok(input) = device.borrow().get_input(port) else {
-        return AxisPollOutcome::default();
+    let (input, bus_operational) = {
+        let dev = device.borrow();
+        let Ok(input) = dev.get_input(port) else {
+            return AxisPollOutcome::default();
+        };
+        (input, dev.is_bus_operational())
     };
-    let recovery_input: AxisRecoveryInput = (&input).into();
+    let mut recovery_input: AxisRecoveryInput = (&input).into();
+    recovery_input.bus_operational = bus_operational;
     let action = recovery.update(wanted_enabled, recovery_input, now);
     if let Some(downtime) = recovery.take_recovered_downtime() {
         tracing::info!(
@@ -328,6 +377,7 @@ mod tests {
             ready_to_enable: true,
             ready: true,
             error: false,
+            bus_operational: true,
         }
     }
 
@@ -336,6 +386,7 @@ mod tests {
             ready_to_enable: true,
             ready: false,
             error: false,
+            bus_operational: true,
         }
     }
 
@@ -344,6 +395,16 @@ mod tests {
             ready_to_enable: false,
             ready: false,
             error: true,
+            bus_operational: true,
+        }
+    }
+
+    fn bus_safeop_input() -> AxisRecoveryInput {
+        AxisRecoveryInput {
+            ready_to_enable: true,
+            ready: false,
+            error: false,
+            bus_operational: false,
         }
     }
 
@@ -420,13 +481,13 @@ mod tests {
             recovery.update(
                 true,
                 recoverable_fault_input(),
-                t2 + Duration::from_millis(19)
+                t2 + Duration::from_millis(119)
             ),
             AxisRecoveryAction::None
         );
 
-        // At 20 ms low pulse -> emit SetEnabled(true) rising edge
-        let t3 = t2 + Duration::from_millis(20);
+        // At 120 ms low pulse -> emit SetEnabled(true) rising edge
+        let t3 = t2 + Duration::from_millis(120);
         assert_eq!(
             recovery.update(true, recoverable_fault_input(), t3),
             AxisRecoveryAction::SetEnabled(true)
@@ -439,7 +500,7 @@ mod tests {
         );
         assert_eq!(
             recovery.take_recovered_downtime(),
-            Some(Duration::from_millis(45))
+            Some(Duration::from_millis(145))
         );
         assert_eq!(recovery.take_recovered_downtime(), None);
         assert_eq!(
@@ -471,7 +532,7 @@ mod tests {
                 recovery.update(true, recoverable_fault_input(), t),
                 AxisRecoveryAction::SetEnabled(false)
             );
-            t += Duration::from_millis(20);
+            t += Duration::from_millis(120);
             assert_eq!(
                 recovery.update(true, recoverable_fault_input(), t),
                 AxisRecoveryAction::SetEnabled(true)
@@ -614,6 +675,88 @@ mod tests {
                 t0 + Duration::from_millis(5)
             ),
             AxisRecoveryAction::TripToStandby { .. }
+        ));
+    }
+
+    #[test]
+    fn bus_safeop_holds_enable_low_without_burning_attempts_then_pulse_rises_in_op() {
+        let mut recovery = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        let t0 = Instant::now();
+
+        assert_eq!(
+            recovery.update(true, ready_input(), t0),
+            AxisRecoveryAction::None
+        );
+
+        // Subdevice drops out of OP -> immediately holds enable = false
+        let t_drop = t0 + Duration::from_millis(10);
+        assert_eq!(
+            recovery.update(true, bus_safeop_input(), t_drop),
+            AxisRecoveryAction::SetEnabled(false)
+        );
+
+        // Wait 3s while SafeOp/OP recovery runs; must not consume attempts or pulse high prematurely
+        let t_wait = t_drop + Duration::from_secs(3);
+        assert_eq!(
+            recovery.update(true, bus_safeop_input(), t_wait),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(recovery.attempts_in_window(t_wait), 0);
+
+        // Subdevice returns to OP while still unready -> counts 1 attempt and enforces 120ms low hold
+        let t_op = t_wait + Duration::from_millis(50);
+        assert_eq!(
+            recovery.update(true, recoverable_fault_input(), t_op),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(recovery.attempts_in_window(t_op), 1);
+
+        assert_eq!(
+            recovery.update(
+                true,
+                recoverable_fault_input(),
+                t_op + Duration::from_millis(119)
+            ),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            recovery.update(
+                true,
+                recoverable_fault_input(),
+                t_op + Duration::from_millis(120)
+            ),
+            AxisRecoveryAction::SetEnabled(true)
+        );
+
+        assert_eq!(
+            recovery.update(true, ready_input(), t_op + Duration::from_millis(140)),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(recovery.attempts_in_window(t_op + Duration::from_millis(140)), 1);
+    }
+
+    #[test]
+    fn staying_out_of_op_beyond_max_bus_recovery_wait_trips_to_standby() {
+        let mut recovery = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        let t0 = Instant::now();
+
+        assert_eq!(
+            recovery.update(true, ready_input(), t0),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            recovery.update(true, bus_safeop_input(), t0 + Duration::from_millis(10)),
+            AxisRecoveryAction::SetEnabled(false)
+        );
+        assert_eq!(
+            recovery.update(true, bus_safeop_input(), t0 + Duration::from_millis(5999)),
+            AxisRecoveryAction::None
+        );
+        assert!(matches!(
+            recovery.update(true, bus_safeop_input(), t0 + Duration::from_millis(6010)),
+            AxisRecoveryAction::TripToStandby {
+                reason: "stepper subdevice stayed out of OP beyond 6s"
+            }
         ));
     }
 }
