@@ -79,24 +79,43 @@ describe("diagnostic-bundle", () => {
 
     const raw = [
       "ETHERCAT_ENABLED=true",
+      "KEYMAP=de",
+      "BYPASS=0",
       "GITHUB_TOKEN=ghp_supersecret",
       "QITECH_OS_GIT_URL=https://user:pass@github.com/qitechgmbh/control.git",
       "API_KEY=12345",
+      "APIKEY=rawapikey",
+      "DB_PASS=dbsecret",
+      "MY_SIGNING_KEY=signsecret",
+      "SERVICE_CREDENTIAL=credsecret",
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload",
       'Environment=FOO=1 SECRET_TOKEN=xyz "API_KEY=abc def" BAR=2',
     ].join("\n");
 
     const clean = sanitizeSensitiveText(raw);
     expect(clean).toContain("ETHERCAT_ENABLED=true");
+    expect(clean).toContain("KEYMAP=de");
+    expect(clean).toContain("BYPASS=0");
     expect(clean).toContain("GITHUB_TOKEN=<REDACTED>");
     expect(clean).toContain(
       "QITECH_OS_GIT_URL=https://github.com/qitechgmbh/control.git",
     );
     expect(clean).toContain("API_KEY=<REDACTED>");
+    expect(clean).toContain("APIKEY=<REDACTED>");
+    expect(clean).toContain("DB_PASS=<REDACTED>");
+    expect(clean).toContain("MY_SIGNING_KEY=<REDACTED>");
+    expect(clean).toContain("SERVICE_CREDENTIAL=<REDACTED>");
+    expect(clean).toContain("Authorization: Bearer <REDACTED>");
     expect(clean).toContain(
       'Environment=FOO=1 SECRET_TOKEN=<REDACTED> "API_KEY=<REDACTED>" BAR=2',
     );
     expect(clean).not.toContain("ghp_supersecret");
     expect(clean).not.toContain("user:pass");
+    expect(clean).not.toContain("rawapikey");
+    expect(clean).not.toContain("dbsecret");
+    expect(clean).not.toContain("signsecret");
+    expect(clean).not.toContain("credsecret");
+    expect(clean).not.toContain("eyJhbGciOiJIUzI1NiJ9");
     expect(clean).not.toContain("xyz");
     expect(clean).not.toContain("abc def");
   });

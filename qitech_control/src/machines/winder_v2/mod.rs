@@ -4,6 +4,7 @@ use qitech_framework::MachineIdentification;
 use qitech_framework::MachineInstanceIdentification;
 use qitech_framework::machine::ActError;
 use qitech_framework::machine::ActErrorImpact;
+use qitech_framework::machine::ActErrorKind;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
 use qitech_framework::machine::Machine;
@@ -87,9 +88,14 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
         let mut degraded_error = self.tension_arm.update().err();
+        let tension_arm_failed = degraded_error.is_some();
         let now = std::time::Instant::now();
 
-        self.spool.update(dt, &self.puller, &self.tension_arm);
+        if !tension_arm_failed {
+            self.spool.update(dt, &self.puller, &self.tension_arm);
+        } else if matches!(self.mode.get(), Mode::Wind) {
+            self.spool.halt_for_sensor_fault();
+        }
         let spool_trip = self.spool.poll_enable_recovery(now);
 
         if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref())
@@ -162,7 +168,23 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
 }
 
 impl<const VARIANT: usize> WinderV1<VARIANT> {
+    fn can_activate_axes(&self) -> OperationCapability {
+        if !self.spool.is_bus_operational()
+            || !self.puller.is_bus_operational()
+            || !self.traverse.is_bus_operational()
+        {
+            return OperationCapability::forbidden("stepper subdevice is not in OP");
+        }
+
+        OperationCapability::Allowed
+    }
+
     fn can_wind(&self) -> OperationCapability {
+        let axes = self.can_activate_axes();
+        if !matches!(axes, OperationCapability::Allowed) {
+            return axes;
+        }
+
         if !self.tension_arm.zeroed() {
             return OperationCapability::forbidden("tension arm is not zeroed");
         }
@@ -179,6 +201,18 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
     }
 
     fn set_mode(&mut self, mode: Mode) -> ActResult {
+        if !matches!(mode, Mode::Standby)
+            && !matches!(self.can_activate_axes(), OperationCapability::Allowed)
+        {
+            tracing::warn!(
+                ?mode,
+                "Refusing Winder mode activation while stepper subdevice is not in OP"
+            );
+            return Err(ActError {
+                kind: ActErrorKind::Custom("stepper subdevice is not in OP".to_string()),
+                impact: ActErrorImpact::Degraded,
+            });
+        }
         let previous_mode = self.mode.get();
         if self.mode.set(mode) {
             tracing::info!(from = ?previous_mode, to = ?mode, "Winder mode changed");

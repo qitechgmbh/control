@@ -43,7 +43,7 @@ const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 const JOURNAL_MAX_LINES = "5000";
 
 const SENSITIVE_KEY_PATTERN =
-  "[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH)[A-Za-z0-9_.-]*";
+  "(?:[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|SIGNING_KEY|SSH_KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+_)?PASS(?:_[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+_KEY)";
 const SENSITIVE_LINE_RE = new RegExp(`^(\\s*${SENSITIVE_KEY_PATTERN})=.*$`, "i");
 const SENSITIVE_QUOTED_PAIR_RE = new RegExp(
   `(")(${SENSITIVE_KEY_PATTERN})=[^"]*(")`,
@@ -53,6 +53,7 @@ const SENSITIVE_INLINE_PAIR_RE = new RegExp(
   `(\\b${SENSITIVE_KEY_PATTERN})=("[^"]*"|'[^']*'|[^"'\\s]*)`,
   "gi",
 );
+const SENSITIVE_BEARER_RE = /\b(Bearer)\s+\S+/gi;
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -84,7 +85,9 @@ export function sanitizeSensitiveText(text: string): string {
   return text
     .split(/\r?\n/)
     .map((line) => {
-      const sanitizedUrl = line.replace(/:\/\/[^/@\s]*@/g, "://");
+      const sanitizedUrl = line
+        .replace(/:\/\/[^/@\s]*@/g, "://")
+        .replace(SENSITIVE_BEARER_RE, "$1 <REDACTED>");
       if (SENSITIVE_LINE_RE.test(sanitizedUrl)) {
         return sanitizedUrl.replace(SENSITIVE_LINE_RE, "$1=<REDACTED>");
       }
@@ -421,7 +424,7 @@ export async function collectDiagnosticBundle(
     formatSubBlock("Export & Build Info", JSON.stringify(envSummary, null, 2)),
     formatSubBlock(
       "Live UI EtherCAT & Machine Snapshot",
-      options.uiSnapshot ?? "(not provided)",
+      sanitizeSensitiveText(options.uiSnapshot ?? "(not provided)"),
     ),
   ];
   sections.push(
@@ -454,7 +457,7 @@ export async function collectDiagnosticBundle(
     formatSubBlock("uname -a", unameOut),
     formatSubBlock("/run/current-system/nixos-version", nixosVersion),
     formatSubBlock("/etc/os-release", osRelease),
-    formatSubBlock("/proc/cmdline", procCmdline),
+    formatSubBlock("/proc/cmdline", sanitizeSensitiveText(procCmdline)),
     formatSubBlock("cgroup cpusets (effective)", cpusetLines),
     formatSubBlock("uptime", uptimeOut),
     formatSubBlock("free -h", freeOut),
@@ -529,7 +532,10 @@ export async function collectDiagnosticBundle(
   ]);
 
   const section3Parts = [
-    formatSubBlock("systemctl status qitech-control-server", svcStatus),
+    formatSubBlock(
+      "systemctl status qitech-control-server",
+      sanitizeSensitiveText(svcStatus),
+    ),
     formatSubBlock(
       "systemctl show qitech-control-server",
       sanitizeSensitiveText(svcShow),
@@ -562,7 +568,7 @@ export async function collectDiagnosticBundle(
   sections.push(
     formatSection(
       `SECTION 4: KERNEL LOGS (journalctl -k -b -n ${JOURNAL_MAX_LINES})`,
-      kernelLogs,
+      sanitizeSensitiveText(kernelLogs),
     ),
   );
 
@@ -586,7 +592,7 @@ export async function collectDiagnosticBundle(
   sections.push(
     formatSection(
       `SECTION 5: FULL BACKEND SERVICE LOGS (journalctl -u qitech-control-server -b -n ${JOURNAL_MAX_LINES})`,
-      backendLogs,
+      sanitizeSensitiveText(backendLogs),
     ),
   );
 
@@ -611,7 +617,7 @@ export async function collectDiagnosticBundle(
   sections.push(
     formatSection(
       "SECTION 6: PREVIOUS BOOT BACKEND LOGS TAIL (journalctl -u qitech-control-server -b -1 -n 1000)",
-      prevBootLogs,
+      sanitizeSensitiveText(prevBootLogs),
     ),
   );
 

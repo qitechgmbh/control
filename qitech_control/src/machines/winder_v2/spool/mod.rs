@@ -141,6 +141,18 @@ impl Spool {
         outcome.trip_reason
     }
 
+    pub fn is_bus_operational(&self) -> bool {
+        StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
+    }
+
+    pub fn halt_for_sensor_fault(&mut self) {
+        self.speed_controller.reset_ramp();
+        self.velocity.set(AngularVelocity::ZERO);
+        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+            tracing::warn!(?err, "Failed to zero spool velocity on tension arm fault");
+        }
+    }
+
     fn is_drive_ready(&self) -> bool {
         let dev = self.device.borrow();
         if !StepperVelocityEL70x1Device::is_bus_operational(&*dev) {

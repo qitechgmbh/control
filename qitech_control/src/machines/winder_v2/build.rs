@@ -101,10 +101,12 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
             .build()?;
 
         ctx.command("mode.hold")
+            .can_execute(Self::can_activate_axes)
             .execute(|m: &mut Self| m.set_mode(Mode::Hold))
             .build()?;
 
         ctx.command("mode.pull")
+            .can_execute(Self::can_activate_axes)
             .execute(|m: &mut Self| m.set_mode(Mode::Pull))
             .build()?;
 

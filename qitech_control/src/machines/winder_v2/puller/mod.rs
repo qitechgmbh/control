@@ -180,6 +180,10 @@ impl Puller {
         self.speed.set(speed);
     }
 
+    pub fn is_bus_operational(&self) -> bool {
+        StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
+    }
+
     pub fn speed(&self) -> Velocity {
         self.speed.get()
     }

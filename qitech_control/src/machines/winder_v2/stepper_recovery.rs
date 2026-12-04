@@ -14,7 +14,8 @@ const DEBOUNCE: Duration = Duration::from_millis(20);
 const PULSE_LOW: Duration = Duration::from_millis(120);
 const MAX_CONTINUOUS_ERROR: Duration = Duration::from_secs(4);
 const RE_ENABLE_CONFIRM_TIMEOUT: Duration = Duration::from_millis(500);
-const BUS_RECOVERY_MARGIN: Duration = Duration::from_secs(1);
+// Covers qitech_lib's 50ms stable-cycle debounce + 5 x ~1.05s OP recovery attempts + margin.
+const LIB_OP_RECOVERY_BUDGET: Duration = Duration::from_millis(6500);
 
 /// Configuration for automatic rising-edge re-enabling of Beckhoff `EL70xx` stepper axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,14 +30,14 @@ impl Default for AxisRecoveryConfig {
             enabled: true,
             max_bus_recovery_wait: Duration::from_millis(
                 crate::DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
-            ) + BUS_RECOVERY_MARGIN,
+            ) + LIB_OP_RECOVERY_BUDGET,
         }
     }
 }
 
 impl AxisRecoveryConfig {
     /// Reads `WINDER_AUTO_REENABLE_ENABLED` (default `true`) and couples
-    /// `max_bus_recovery_wait` to `ETHERCAT_MAX_FAILURE_DURATION_MS + 1s`.
+    /// `max_bus_recovery_wait` to `ETHERCAT_MAX_FAILURE_DURATION_MS + LIB_OP_RECOVERY_BUDGET`.
     pub fn from_env() -> Self {
         let enabled = crate::parse_env_bool(
             "WINDER_AUTO_REENABLE_ENABLED",
@@ -50,7 +51,7 @@ impl AxisRecoveryConfig {
         );
         Self {
             enabled,
-            max_bus_recovery_wait: Duration::from_millis(max_failure_ms) + BUS_RECOVERY_MARGIN,
+            max_bus_recovery_wait: Duration::from_millis(max_failure_ms) + LIB_OP_RECOVERY_BUDGET,
         }
     }
 }
@@ -87,6 +88,7 @@ pub enum AxisRecoveryAction {
 enum RecoveryPhase {
     Idle,
     WaitingBusOp { since: Instant },
+    WaitingReadyToEnable { since: Instant },
     Debouncing { since: Instant },
     PulsingLow { since: Instant },
     WaitingReady { since: Instant },
@@ -156,7 +158,13 @@ impl AxisEnableRecovery {
             return AxisRecoveryAction::None;
         }
 
-        if self.ever_ready && !input.bus_operational {
+        if !input.bus_operational {
+            if !self.ever_ready {
+                self.phase = RecoveryPhase::Idle;
+                return AxisRecoveryAction::TripToStandby {
+                    reason: "stepper subdevice is not in OP",
+                };
+            }
             self.unready_since.get_or_insert(now);
             self.error_since = None;
             if !self.config.enabled {
@@ -196,14 +204,16 @@ impl AxisEnableRecovery {
         }
 
         // Only treat `ready && !error` as recovered when enable is already high
-        // (`Idle`, `Debouncing`, `WaitingReady`). Never short-circuit `WaitingBusOp`
-        // or `PulsingLow` on a stale `ready` PDO without emitting `SetEnabled(true)`.
+        // (`Idle`, `Debouncing`, `WaitingReady`). Never short-circuit `WaitingBusOp`,
+        // `WaitingReadyToEnable`, or `PulsingLow` on a stale `ready` PDO without emitting `SetEnabled(true)`.
         if input.bus_operational
             && input.ready
             && !input.error
             && !matches!(
                 self.phase,
-                RecoveryPhase::WaitingBusOp { .. } | RecoveryPhase::PulsingLow { .. }
+                RecoveryPhase::WaitingBusOp { .. }
+                    | RecoveryPhase::WaitingReadyToEnable { .. }
+                    | RecoveryPhase::PulsingLow { .. }
             )
         {
             if let Some(since) = self.unready_since.take() {
@@ -246,9 +256,22 @@ impl AxisEnableRecovery {
                 }
                 AxisRecoveryAction::None
             }
-            RecoveryPhase::WaitingBusOp { since } => {
+            RecoveryPhase::WaitingBusOp { .. } => {
                 if input.error || !input.ready_to_enable {
-                    if now.saturating_duration_since(since) >= self.config.max_bus_recovery_wait {
+                    self.phase = RecoveryPhase::WaitingReadyToEnable { since: now };
+                    return AxisRecoveryAction::None;
+                }
+                if !self.try_record_attempt(now) {
+                    return AxisRecoveryAction::TripToStandby {
+                        reason: "stepper re-enable circuit breaker tripped",
+                    };
+                }
+                self.phase = RecoveryPhase::PulsingLow { since: now };
+                AxisRecoveryAction::None
+            }
+            RecoveryPhase::WaitingReadyToEnable { since } => {
+                if input.error || !input.ready_to_enable {
+                    if now.saturating_duration_since(since) >= MAX_CONTINUOUS_ERROR {
                         self.phase = RecoveryPhase::Idle;
                         return AxisRecoveryAction::TripToStandby {
                             reason: "stepper not ready to enable after bus recovery",
@@ -644,6 +667,84 @@ mod tests {
             disabled.update(
                 true,
                 inp(true, false, false, true),
+                t0 + Duration::from_millis(10)
+            ),
+            AxisRecoveryAction::TripToStandby { .. }
+        ));
+    }
+
+    #[test]
+    fn bus_recovery_wait_covers_link_drop_plus_full_lib_op_budget_and_resets_on_second_drop() {
+        let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        let t0 = Instant::now();
+        assert_eq!(
+            r.update(true, inp(true, true, false, true), t0),
+            AxisRecoveryAction::None
+        );
+
+        // 1.7s link drop + 5 lib OP attempts (~5.3s) = 7.0s total !bus_operational must NOT trip.
+        assert_eq!(
+            r.update(
+                true,
+                inp(false, false, false, false),
+                t0 + Duration::from_millis(10)
+            ),
+            AxisRecoveryAction::SetEnabled(false)
+        );
+        assert_eq!(
+            r.update(
+                true,
+                inp(false, false, false, false),
+                t0 + Duration::from_millis(7010)
+            ),
+            AxisRecoveryAction::None
+        );
+
+        // Bus returns OP, but drive not yet ready_to_enable -> enters WaitingReadyToEnable.
+        assert_eq!(
+            r.update(
+                true,
+                inp(false, false, false, true),
+                t0 + Duration::from_millis(7100)
+            ),
+            AxisRecoveryAction::None
+        );
+
+        // Second bus drop during WaitingReadyToEnable -> fresh WaitingBusOp { since } timer!
+        assert_eq!(
+            r.update(
+                true,
+                inp(false, false, false, false),
+                t0 + Duration::from_millis(7200)
+            ),
+            AxisRecoveryAction::SetEnabled(false)
+        );
+        // 7s into the second drop (14.2s since first drop) must still be within fresh 11.5s budget.
+        assert_eq!(
+            r.update(
+                true,
+                inp(false, false, false, false),
+                t0 + Duration::from_millis(14200)
+            ),
+            AxisRecoveryAction::None
+        );
+    }
+
+    #[test]
+    fn starting_active_while_subdevice_not_in_op_trips_immediately_even_before_ever_ready() {
+        let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        let t0 = Instant::now();
+
+        // Standby while bus not OP -> no trip.
+        assert_eq!(
+            r.update(false, inp(false, false, false, false), t0),
+            AxisRecoveryAction::None
+        );
+        // Activating axis while subdevice is still out of OP -> immediate TripToStandby.
+        assert!(matches!(
+            r.update(
+                true,
+                inp(false, false, false, false),
                 t0 + Duration::from_millis(10)
             ),
             AxisRecoveryAction::TripToStandby { .. }

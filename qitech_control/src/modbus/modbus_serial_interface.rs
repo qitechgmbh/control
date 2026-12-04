@@ -52,6 +52,7 @@ pub struct ModbusSerialInterface {
     request_metadata_map: HashMap<u32, RequestMetaData>,
     last_ts: Instant,
     state_entered_at: Instant,
+    consecutive_stalls: u32,
 }
 
 impl ModbusSerialInterface {
@@ -70,6 +71,7 @@ impl ModbusSerialInterface {
             state_entered_at: now,
             last_message_id: 0,
             no_response_expected: false,
+            consecutive_stalls: 0,
         }
     }
 
@@ -228,8 +230,13 @@ impl ModbusSerialInterface {
         TRANSACTION_STALL_TIMEOUT + Duration::from_nanos(self.last_message_delay)
     }
 
+    fn should_log_stall(consecutive_stalls: u32) -> bool {
+        consecutive_stalls == 1 || consecutive_stalls == 10 || consecutive_stalls.is_multiple_of(60)
+    }
+
     fn begin_reinit(&mut self, now_ts: Instant, serial_interface: &mut dyn SerialInterfaceDevice) {
         while serial_interface.serial_interface_read_message(0).is_some() {}
+        serial_interface.serial_interface_reset_init(0);
         if serial_interface.serial_interface_initialize(0) {
             self.initialize_communication_settings(serial_interface);
             self.state = State::ReadyToSend;
@@ -272,6 +279,7 @@ impl ModbusSerialInterface {
             State::WaitingForResponse => match self.read_modbus_response(serial_interface) {
                 Ok(response) => {
                     self.response = Some(response);
+                    self.consecutive_stalls = 0;
                     self.state_entered_at = now_ts;
                 }
 
@@ -283,11 +291,15 @@ impl ModbusSerialInterface {
                     } else if now_ts.saturating_duration_since(self.state_entered_at)
                         >= self.response_stall_timeout()
                     {
-                        tracing::warn!(
-                            last_message_id = self.last_message_id,
-                            stall_timeout_ms = self.response_stall_timeout().as_millis() as u64,
-                            "Modbus response stalled; re-initializing EL6021 serial handshake"
-                        );
+                        self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+                        if Self::should_log_stall(self.consecutive_stalls) {
+                            tracing::warn!(
+                                last_message_id = self.last_message_id,
+                                consecutive_stalls = self.consecutive_stalls,
+                                stall_timeout_ms = self.response_stall_timeout().as_millis() as u64,
+                                "Modbus response stalled; re-initializing EL6021 serial handshake"
+                            );
+                        }
                         self.begin_reinit(now_ts, serial_interface);
                     }
                 }
@@ -317,10 +329,14 @@ impl ModbusSerialInterface {
                         if now_ts.saturating_duration_since(self.state_entered_at)
                             >= TRANSACTION_STALL_TIMEOUT =>
                     {
-                        tracing::warn!(
-                            last_message_id = self.last_message_id,
-                            "Modbus request accept stalled; re-initializing EL6021 serial handshake"
-                        );
+                        self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+                        if Self::should_log_stall(self.consecutive_stalls) {
+                            tracing::warn!(
+                                last_message_id = self.last_message_id,
+                                consecutive_stalls = self.consecutive_stalls,
+                                "Modbus request accept stalled; re-initializing EL6021 serial handshake"
+                            );
+                        }
                         self.begin_reinit(now_ts, serial_interface);
                     }
                     Err(_) => {
@@ -495,5 +511,86 @@ mod tests {
         iface.act(t0 + Duration::from_millis(5_560), &mut dev);
         assert!(matches!(iface.state, State::ReadyToSend));
         assert_eq!(dev.init_calls, 2);
+    }
+
+    #[test]
+    fn real_el6021_stall_triggers_genuine_hardware_reinit_handshake() {
+        use qitech_lib::ethercat_hal_devices::NewEthercatDevice;
+        use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
+
+        let mut iface = ModbusSerialInterface::new();
+        let mut dev = EL6021::new();
+
+        // Complete initial EL6021 hardware init handshake.
+        assert!(!iface.initialize(&mut dev));
+        assert!(
+            dev.rxpdo
+                .com_rx_pdo_map_22_byte
+                .as_ref()
+                .unwrap()
+                .control
+                .init_request
+        );
+        dev.txpdo
+            .com_tx_pdo_map_22_byte
+            .as_mut()
+            .unwrap()
+            .status
+            .init_accepted = true;
+        assert!(!iface.initialize(&mut dev));
+        dev.txpdo
+            .com_tx_pdo_map_22_byte
+            .as_mut()
+            .unwrap()
+            .status
+            .init_accepted = false;
+        assert!(iface.initialize(&mut dev));
+        assert!(matches!(iface.state, State::ReadyToSend));
+
+        // Send a request; simulate terminal never toggling transmit_accepted -> stall at 500 ms.
+        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        let t0 = Instant::now();
+        iface.act(t0 + Duration::from_millis(50), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+
+        iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert!(matches!(iface.state, State::Reinitializing));
+        assert!(
+            dev.rxpdo
+                .com_rx_pdo_map_22_byte
+                .as_ref()
+                .unwrap()
+                .control
+                .init_request,
+            "stall recovery must assert real EL6021 init_request bit"
+        );
+
+        // Terminal acknowledges re-init -> clears init_request -> completes re-init.
+        dev.txpdo
+            .com_tx_pdo_map_22_byte
+            .as_mut()
+            .unwrap()
+            .status
+            .init_accepted = true;
+        iface.act(t0 + Duration::from_millis(561), &mut dev);
+        assert!(matches!(iface.state, State::Reinitializing));
+        assert!(
+            !dev.rxpdo
+                .com_rx_pdo_map_22_byte
+                .as_ref()
+                .unwrap()
+                .control
+                .init_request
+        );
+
+        dev.txpdo
+            .com_tx_pdo_map_22_byte
+            .as_mut()
+            .unwrap()
+            .status
+            .init_accepted = false;
+        iface.act(t0 + Duration::from_millis(562), &mut dev);
+        assert!(matches!(iface.state, State::ReadyToSend));
+        assert_eq!(iface.consecutive_stalls, 1);
     }
 }
