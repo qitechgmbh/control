@@ -62,6 +62,7 @@ pub struct WinderV1<const VARIANT: usize> {
     pub(super) mode: StateProperty<Mode>,
     pub(super) spool_automatic_action: SpoolAutomaticAction,
     pub(super) degraded_active: bool,
+    pub(super) recovery_pause_active: bool,
 
     // --- subscriptions ---
     pub(super) laser_subscription: Option<LaserSubscription>,
@@ -87,25 +88,10 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
-        let mut degraded_error = self.tension_arm.update().err();
-        let tension_arm_failed = degraded_error.is_some();
         let now = std::time::Instant::now();
 
-        if !tension_arm_failed {
-            self.spool.update(dt, &self.puller, &self.tension_arm);
-        } else if matches!(self.mode.get(), Mode::Wind) {
-            self.spool.halt_for_sensor_fault();
-        }
         let spool_trip = self.spool.poll_enable_recovery(now);
-
-        if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref())
-            && degraded_error.is_none()
-        {
-            degraded_error = Some(kind);
-        }
         let puller_trip = self.puller.poll_enable_recovery(now);
-
-        self.traverse.update(dt, self.spool.velocity.get());
         let traverse_trip = self.traverse.poll_enable_recovery(now);
 
         let axis_trips = [
@@ -117,6 +103,7 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
             .into_iter()
             .find_map(|(axis, reason)| reason.map(|r| (axis, r)))
         {
+            self.recovery_pause_active = false;
             tracing::error!(
                 axis,
                 reason,
@@ -125,6 +112,46 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
             _ = self.set_mode(Mode::Standby);
             return Ok(());
         }
+
+        let any_axis_recovering = !matches!(self.mode.get(), Mode::Standby)
+            && (self.spool.is_recovering()
+                || self.puller.is_recovering()
+                || self.traverse.is_recovering());
+        if any_axis_recovering {
+            if !self.recovery_pause_active {
+                self.recovery_pause_active = true;
+                tracing::warn!(
+                    spool = self.spool.is_recovering(),
+                    puller = self.puller.is_recovering(),
+                    traverse = self.traverse.is_recovering(),
+                    "Pausing all Winder axes while waiting for stepper recovery"
+                );
+            }
+            self.spool.pause_for_recovery();
+            self.puller.pause_for_recovery();
+            self.traverse.pause_for_recovery();
+            return Ok(());
+        } else if self.recovery_pause_active {
+            self.recovery_pause_active = false;
+            tracing::info!("All Winder axes ready; resuming motion after recovery pause");
+        }
+
+        let mut degraded_error = self.tension_arm.update().err();
+        let tension_arm_failed = degraded_error.is_some();
+
+        if !tension_arm_failed {
+            self.spool.update(dt, &self.puller, &self.tension_arm);
+        } else if matches!(self.mode.get(), Mode::Wind) {
+            self.spool.halt_for_sensor_fault();
+        }
+
+        if let Err(kind) = self.puller.update(dt, self.laser_subscription.as_ref())
+            && degraded_error.is_none()
+        {
+            degraded_error = Some(kind);
+        }
+
+        self.traverse.update(dt, self.spool.velocity.get());
 
         self.check_spool_automatic_action();
 
@@ -231,6 +258,9 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
     }
 
     fn check_spool_automatic_action(&mut self) {
+        if !matches!(self.mode.get(), Mode::Wind) {
+            return;
+        }
         let action = self.spool_automatic_action.mode.get();
         if matches!(action, AutomaticActionSpoolAction::NoAction) {
             return;
@@ -246,6 +276,9 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
                 AutomaticActionSpoolAction::NoAction => return,
             };
 
+            if !matches!(self.can_activate_axes(), OperationCapability::Allowed) {
+                return;
+            }
             _ = self.set_mode(new_mode);
         }
     }

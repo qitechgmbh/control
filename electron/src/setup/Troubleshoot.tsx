@@ -4,7 +4,6 @@ import { SectionTitle } from "@/components/SectionTitle";
 import { TouchButton } from "@/components/touch/TouchButton";
 import { ExportResultDialog } from "@/components/ExportResultDialog";
 import { mainNamespaceStore } from "@/client/mainNamespace";
-import { ethercatFramesLostHistoryStore } from "@/client/ethercatFramesLostHistory";
 import {
   rebootHmi,
   restartBackend,
@@ -75,7 +74,6 @@ export function TroubleshootPage() {
     setIsExportLoading(true);
     try {
       const mainState = mainNamespaceStore.getState();
-      const historyStats = ethercatFramesLostHistoryStore.getState().stats;
       const uiSnapshot = JSON.stringify(
         {
           capturedAtIso: new Date().toISOString(),
@@ -84,7 +82,6 @@ export function TroubleshootPage() {
             mainState.ethercatInterfaceDiscovery?.data ?? null,
           ethercatDevices: mainState.ethercatDevices?.data ?? null,
           ethercatFramesLost: mainState.ethercatFramesLost?.data ?? null,
-          ethercatFramesLost12hStats: historyStats,
           machines: mainState.machines?.data ?? null,
           isIntentionalPreop: mainState.isIntentionalPreop,
           lastEthercatDisconnectError: mainState.lastEthercatDisconnectError,

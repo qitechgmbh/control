@@ -229,6 +229,19 @@ impl Traverse {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
     }
 
+    pub fn is_recovering(&self) -> bool {
+        self.recovery.is_recovering()
+    }
+
+    pub fn pause_for_recovery(&mut self) {
+        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+            tracing::warn!(
+                ?err,
+                "Failed to zero traverse velocity during recovery pause"
+            );
+        }
+    }
+
     pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
         let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
         let outcome = poll_axis_enable_recovery(

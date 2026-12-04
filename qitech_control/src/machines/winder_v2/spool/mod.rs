@@ -145,11 +145,23 @@ impl Spool {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
     }
 
+    pub fn is_recovering(&self) -> bool {
+        self.recovery.is_recovering()
+    }
+
+    pub fn pause_for_recovery(&mut self) {
+        self.halt_velocity("stepper recovery pause");
+    }
+
     pub fn halt_for_sensor_fault(&mut self) {
+        self.halt_velocity("tension arm fault");
+    }
+
+    fn halt_velocity(&mut self, reason: &'static str) {
         self.speed_controller.reset_ramp();
         self.velocity.set(AngularVelocity::ZERO);
         if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
-            tracing::warn!(?err, "Failed to zero spool velocity on tension arm fault");
+            tracing::warn!(?err, reason, "Failed to zero spool velocity");
         }
     }
 

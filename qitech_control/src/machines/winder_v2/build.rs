@@ -134,6 +134,7 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
                     .build()?,
             },
             degraded_active: false,
+            recovery_pause_active: false,
             laser_subscription: None,
         })
     }

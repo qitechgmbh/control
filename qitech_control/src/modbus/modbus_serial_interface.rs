@@ -37,6 +37,7 @@ pub enum State {
 }
 
 const TRANSACTION_STALL_TIMEOUT: Duration = Duration::from_millis(500);
+const REINIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub struct ModbusSerialInterface {
@@ -351,6 +352,17 @@ impl ModbusSerialInterface {
                     self.initialize_communication_settings(serial_interface);
                     self.state = State::ReadyToSend;
                     self.state_entered_at = now_ts;
+                } else if now_ts.saturating_duration_since(self.state_entered_at) >= REINIT_TIMEOUT
+                {
+                    self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+                    if Self::should_log_stall(self.consecutive_stalls) {
+                        tracing::warn!(
+                            consecutive_stalls = self.consecutive_stalls,
+                            reinit_timeout_ms = REINIT_TIMEOUT.as_millis() as u64,
+                            "EL6021 serial re-initialization timed out; restarting init handshake"
+                        );
+                    }
+                    self.begin_reinit(now_ts, serial_interface);
                 }
             }
             State::Uninitialized => {}
@@ -564,5 +576,63 @@ mod tests {
         assert_eq!(iface.last_message_id, 2);
         assert!(matches!(iface.state, State::WaitingForRequestAccept));
         assert_eq!(dev.written_messages.last().unwrap()[1], 0x06);
+    }
+
+    #[test]
+    fn reinitializing_times_out_and_restarts_el6021_handshake() {
+        use qitech_lib::ethercat_hal_devices::NewEthercatDevice;
+        use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
+
+        let mut iface = ModbusSerialInterface::new();
+        let mut dev = EL6021::new();
+        let init_req = |d: &EL6021| {
+            d.rxpdo
+                .com_rx_pdo_map_22_byte
+                .as_ref()
+                .unwrap()
+                .control
+                .init_request
+        };
+        let set_init_accepted = |d: &mut EL6021, v: bool| {
+            d.txpdo
+                .com_tx_pdo_map_22_byte
+                .as_mut()
+                .unwrap()
+                .status
+                .init_accepted = v;
+        };
+
+        assert!(!iface.initialize(&mut dev));
+        set_init_accepted(&mut dev, true);
+        assert!(!iface.initialize(&mut dev));
+        set_init_accepted(&mut dev, false);
+        assert!(iface.initialize(&mut dev));
+
+        // Stall into State::Reinitializing and leave init_accepted stuck false for >= REINIT_TIMEOUT.
+        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        let t0 = Instant::now();
+        iface.act(t0 + Duration::from_millis(50), &mut dev);
+        iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert!(matches!(iface.state, State::Reinitializing));
+        assert_eq!(iface.consecutive_stalls, 1);
+        assert!(init_req(&dev));
+
+        // Before REINIT_TIMEOUT: stays in Reinitializing without incrementing stalls.
+        iface.act(t0 + Duration::from_millis(2_500), &mut dev);
+        assert!(matches!(iface.state, State::Reinitializing));
+        assert_eq!(iface.consecutive_stalls, 1);
+
+        // At REINIT_TIMEOUT: restarts handshake cleanly and increments stalls.
+        iface.act(t0 + Duration::from_millis(2_560), &mut dev);
+        assert!(matches!(iface.state, State::Reinitializing));
+        assert_eq!(iface.consecutive_stalls, 2);
+        assert!(init_req(&dev));
+
+        // Once terminal responds, completes re-init to ReadyToSend.
+        set_init_accepted(&mut dev, true);
+        iface.act(t0 + Duration::from_millis(2_561), &mut dev);
+        set_init_accepted(&mut dev, false);
+        iface.act(t0 + Duration::from_millis(2_562), &mut dev);
+        assert!(matches!(iface.state, State::ReadyToSend));
     }
 }

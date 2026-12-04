@@ -123,6 +123,7 @@ pub async fn main() -> anyhow::Result<()> {
     }
 }
 
+pub(crate) const ETHERCAT_TARGET_CYCLE_TIME_US: u64 = 1000;
 pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 50;
 pub(crate) const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 5000;
 pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 5000;
@@ -286,7 +287,7 @@ fn log_startup_environment(stay_in_preop: bool, ecat_env: &EthercatEnvConfig) {
 }
 
 fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig {
-    let target_cycle_time_us: u64 = 1000;
+    let target_cycle_time_us: u64 = ETHERCAT_TARGET_CYCLE_TIME_US;
 
     let dc_config = DcConfiguration {
         start_delay: Duration::from_millis(200),

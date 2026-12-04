@@ -184,6 +184,18 @@ impl Puller {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
     }
 
+    pub fn is_recovering(&self) -> bool {
+        self.recovery.is_recovering()
+    }
+
+    pub fn pause_for_recovery(&mut self) {
+        let _ = self.acceleration_controller.reset(Velocity::ZERO);
+        self.speed.set(Velocity::ZERO);
+        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+            tracing::warn!(?err, "Failed to zero puller velocity during recovery pause");
+        }
+    }
+
     pub fn speed(&self) -> Velocity {
         self.speed.get()
     }

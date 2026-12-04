@@ -14,8 +14,11 @@ const DEBOUNCE: Duration = Duration::from_millis(20);
 const PULSE_LOW: Duration = Duration::from_millis(120);
 const MAX_CONTINUOUS_ERROR: Duration = Duration::from_secs(4);
 const RE_ENABLE_CONFIRM_TIMEOUT: Duration = Duration::from_millis(500);
-// Covers qitech_lib's 50ms stable-cycle debounce + 5 x ~1.05s OP recovery attempts + margin.
-const LIB_OP_RECOVERY_BUDGET: Duration = Duration::from_millis(6500);
+
+fn lib_op_recovery_budget() -> Duration {
+    qitech_lib::ethercat_hal::OpRecoveryConfig::default()
+        .recovery_budget(Duration::from_micros(crate::ETHERCAT_TARGET_CYCLE_TIME_US))
+}
 
 /// Configuration for automatic rising-edge re-enabling of Beckhoff `EL70xx` stepper axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,14 +33,14 @@ impl Default for AxisRecoveryConfig {
             enabled: true,
             max_bus_recovery_wait: Duration::from_millis(
                 crate::DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
-            ) + LIB_OP_RECOVERY_BUDGET,
+            ) + lib_op_recovery_budget(),
         }
     }
 }
 
 impl AxisRecoveryConfig {
     /// Reads `WINDER_AUTO_REENABLE_ENABLED` (default `true`) and couples
-    /// `max_bus_recovery_wait` to `ETHERCAT_MAX_FAILURE_DURATION_MS + LIB_OP_RECOVERY_BUDGET`.
+    /// `max_bus_recovery_wait` to `ETHERCAT_MAX_FAILURE_DURATION_MS + OpRecoveryConfig::recovery_budget`.
     pub fn from_env() -> Self {
         let enabled = crate::parse_env_bool(
             "WINDER_AUTO_REENABLE_ENABLED",
@@ -51,7 +54,7 @@ impl AxisRecoveryConfig {
         );
         Self {
             enabled,
-            max_bus_recovery_wait: Duration::from_millis(max_failure_ms) + LIB_OP_RECOVERY_BUDGET,
+            max_bus_recovery_wait: Duration::from_millis(max_failure_ms) + lib_op_recovery_budget(),
         }
     }
 }
@@ -139,6 +142,11 @@ impl AxisEnableRecovery {
         self.unready_since = None;
         self.last_recovered_downtime = None;
         self.phase = RecoveryPhase::Idle;
+    }
+
+    /// Returns `true` while an axis that was previously `ready` is waiting to recover OP/readiness.
+    pub fn is_recovering(&self) -> bool {
+        self.unready_since.is_some()
     }
 
     /// Returns the outage duration recorded when the axis transitioned back to `ready && !error`.
@@ -493,22 +501,26 @@ mod tests {
     fn incident_b_and_stale_ready_race_always_emit_set_enabled_true() {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
+        assert!(!r.is_recovering());
         assert_eq!(
             step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
+        assert!(!r.is_recovering());
 
         // Bus leaves OP -> emits SetEnabled(false) and enters WaitingBusOp
         assert_eq!(
             step(&mut r, t0, 10, true, true, true, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
+        assert!(r.is_recovering());
 
         // Bus returns to OP with STALE ready=true -> must NOT short-circuit before PULSE_LOW
         assert_eq!(
             step(&mut r, t0, 200, true, true, true, false, true),
             AxisRecoveryAction::None
         );
+        assert!(r.is_recovering());
         assert_eq!(
             step(&mut r, t0, 250, true, true, true, false, true),
             AxisRecoveryAction::None
@@ -517,10 +529,12 @@ mod tests {
             step(&mut r, t0, 320, true, true, true, false, true),
             AxisRecoveryAction::SetEnabled(true)
         );
+        assert!(r.is_recovering());
         assert_eq!(
             step(&mut r, t0, 330, true, true, true, false, true),
             AxisRecoveryAction::None
         );
+        assert!(!r.is_recovering());
         assert_eq!(
             r.take_recovered_downtime(),
             Some(Duration::from_millis(320))
