@@ -370,6 +370,7 @@ mod tests {
         init_calls: usize,
         init_cycles_remaining: usize,
         stale_rx: Vec<Vec<u8>>,
+        written_messages: Vec<Vec<u8>>,
     }
 
     impl StubSerialInterface {
@@ -380,6 +381,7 @@ mod tests {
                 init_calls: 0,
                 init_cycles_remaining: 0,
                 stale_rx: Vec::new(),
+                written_messages: Vec::new(),
             }
         }
     }
@@ -396,6 +398,7 @@ mod tests {
         ) -> Result<bool, DeviceError> {
             if !message.is_empty() {
                 self.writes += 1;
+                self.written_messages.push(message);
             }
             Ok(self.write_finished)
         }
@@ -592,5 +595,48 @@ mod tests {
         iface.act(t0 + Duration::from_millis(562), &mut dev);
         assert!(matches!(iface.state, State::ReadyToSend));
         assert_eq!(iface.consecutive_stalls, 1);
+    }
+
+    #[test]
+    fn malformed_response_recovers_and_sends_queued_reset_command() {
+        let mut iface = ModbusSerialInterface::new();
+        let mut dev = StubSerialInterface::new(true);
+        assert!(iface.initialize(&mut dev));
+        assert_eq!(dev.init_calls, 1);
+
+        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        let t0 = Instant::now();
+        iface.act(t0 + Duration::from_millis(50), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+
+        iface.act(t0 + Duration::from_millis(55), &mut dev);
+        assert!(matches!(iface.state, State::WaitingForResponse));
+        assert_eq!(dev.writes, 1);
+
+        // Corrupt/truncated RTU frame arrives while a high-priority ResetInverter command is queued.
+        dev.stale_rx.push(vec![0x01, 0x03, 0xFF]);
+        let reset_request = ModbusRequest {
+            slave_id: 1,
+            function_code: ModbusFunctionCode::PresetHoldingRegister,
+            data: vec![0x00, 0x08, 0x96, 0x96],
+        };
+        iface.add_request(2, 1, reset_request, false, Some(0));
+
+        // Malformed frame is rejected; stays in WaitingForResponse until stall timeout elapses.
+        iface.act(t0 + Duration::from_millis(100), &mut dev);
+        assert!(iface.response.is_none());
+        assert!(matches!(iface.state, State::WaitingForResponse));
+
+        // After 500 ms stall timeout, re-initializes EL6021 and returns to ReadyToSend.
+        iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert_eq!(dev.init_calls, 2);
+        assert!(matches!(iface.state, State::ReadyToSend));
+
+        // Next cycle transmits the queued ResetInverter command (function code 0x06).
+        iface.act(t0 + Duration::from_millis(610), &mut dev);
+        assert_eq!(dev.writes, 2);
+        assert_eq!(iface.last_message_id, 2);
+        assert!(matches!(iface.state, State::WaitingForRequestAccept));
+        assert_eq!(dev.written_messages.last().unwrap()[1], 0x06);
     }
 }

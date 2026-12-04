@@ -248,10 +248,7 @@ fn init_el6021(
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     drop(d);
 
-    interface
-        .enable_dc_sync0(address)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-
+    // EL6021 is an asynchronous serial terminal and does not support Distributed Clocks.
     Ok(device)
 }
 
