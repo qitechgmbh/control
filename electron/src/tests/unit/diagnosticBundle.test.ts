@@ -99,7 +99,9 @@ describe("diagnostic-bundle", () => {
     expect(clean).not.toContain("abc def");
   });
 
-  it("survives command failures and redacts secrets across assembled bundle", async () => {
+  it("survives command failures, queries cross-boot journals with sudo fallback, and redacts secrets", async () => {
+    const journalCalls: string[][] = [];
+
     const bundle = await collectDiagnosticBundle({
       now: new Date("2026-12-02T10:00:00.000Z"),
       platform: "linux",
@@ -123,6 +125,18 @@ describe("diagnostic-bundle", () => {
             output: "ETHERCAT_ENABLED=true\nSECRET_TOKEN=leakme",
           };
         }
+        // Simulate sudo -n journalctl failing and falling back to direct journalctl.
+        if (command === "journalctl") {
+          journalCalls.push(args);
+          if (args.includes("-t") && args.includes("qitech-nic-stats")) {
+            return {
+              ok: true,
+              output:
+                "2026-12-02T09:55:00+0000 [nic-stats] enp2s0: rx_crc_errors=3 API_KEY=nicsecret",
+            };
+          }
+          return { ok: true, output: `ok:${args.join(" ")}` };
+        }
         return { ok: false, output: "", error: "ENOENT" };
       },
     });
@@ -131,7 +145,49 @@ describe("diagnostic-bundle", () => {
     expect(bundle).not.toContain("token@");
     expect(bundle).toContain("SECRET_TOKEN=<REDACTED>");
     expect(bundle).not.toContain("leakme");
+    expect(bundle).toContain("rx_crc_errors=3 API_KEY=<REDACTED>");
+    expect(bundle).not.toContain("nicsecret");
     expect(bundle).toContain("--- ethtool enp2s0 ---");
-    expect(bundle).toContain("SECTION 5: FULL BACKEND SERVICE LOGS");
+    expect(bundle).toContain("SECTION 4: KERNEL LOGS ACROSS BOOTS");
+    expect(bundle).toContain(
+      "SECTION 5: FULL BACKEND SERVICE LOGS ACROSS BOOTS",
+    );
+    expect(bundle).toContain("SECTION 6: PREVIOUS BOOT LOGS TAIL (-b -1)");
+
+    // Section 4 & 5 must query across boots (no -b flag) so reboots never hide logs.
+    expect(
+      journalCalls.some((a) => a.includes("-k") && !a.includes("-b")),
+    ).toBe(true);
+    expect(
+      journalCalls.some(
+        (a) =>
+          a.includes("-u") &&
+          a.includes("qitech-control-server") &&
+          !a.includes("-b"),
+      ),
+    ).toBe(true);
+
+    // Section 6 must still explicitly preserve -b -1 tails for both backend and kernel,
+    // plus boot list and persisted NIC counter history.
+    expect(
+      journalCalls.some(
+        (a) =>
+          a.includes("-u") &&
+          a.includes("qitech-control-server") &&
+          a.includes("-b") &&
+          a.includes("-1"),
+      ),
+    ).toBe(true);
+    expect(
+      journalCalls.some(
+        (a) => a.includes("-k") && a.includes("-b") && a.includes("-1"),
+      ),
+    ).toBe(true);
+    expect(journalCalls.some((a) => a.includes("--list-boots"))).toBe(true);
+    expect(
+      journalCalls.some(
+        (a) => a.includes("-t") && a.includes("qitech-nic-stats"),
+      ),
+    ).toBe(true);
   });
 });

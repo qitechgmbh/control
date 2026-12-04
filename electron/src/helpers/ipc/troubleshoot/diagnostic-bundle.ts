@@ -41,10 +41,17 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const JOURNAL_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 const JOURNAL_MAX_LINES = "5000";
+const BOOT_LIST_MAX_ENTRIES = "10";
+const NIC_STATS_HISTORY_MAX_LINES = "100";
+const PREV_BOOT_BACKEND_LINES = "1000";
+const PREV_BOOT_KERNEL_LINES = "500";
 
 const SENSITIVE_KEY_PATTERN =
   "(?:[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|SIGNING_KEY|SSH_KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+_)?PASS(?:_[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+_KEY)";
-const SENSITIVE_LINE_RE = new RegExp(`^(\\s*${SENSITIVE_KEY_PATTERN})=.*$`, "i");
+const SENSITIVE_LINE_RE = new RegExp(
+  `^(\\s*${SENSITIVE_KEY_PATTERN})=.*$`,
+  "i",
+);
 const SENSITIVE_QUOTED_PAIR_RE = new RegExp(
   `(")(${SENSITIVE_KEY_PATTERN})=[^"]*(")`,
   "gi",
@@ -329,7 +336,11 @@ async function runJournalctlWithFallback(
   args: string[],
   options?: { timeoutMs?: number; maxBufferBytes?: number },
 ): Promise<string> {
-  const sudoRes = await runCommand("sudo", ["-n", "journalctl", ...args], options);
+  const sudoRes = await runCommand(
+    "sudo",
+    ["-n", "journalctl", ...args],
+    options,
+  );
   if (sudoRes.ok) {
     return sudoRes.output || "(no journal entries)";
   }
@@ -452,6 +463,14 @@ export async function collectDiagnosticBundle(
     (cpusetPath) =>
       `${cpusetPath}: ${readFile(cpusetPath) ?? "(not available)"}`,
   ).join("\n");
+  const bootList = await runJournalctlWithFallback(
+    runCommand,
+    ["--list-boots", "-n", BOOT_LIST_MAX_ENTRIES, "--no-pager"],
+    {
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
 
   const section1Parts = [
     formatSubBlock("uname -a", unameOut),
@@ -460,6 +479,10 @@ export async function collectDiagnosticBundle(
     formatSubBlock("/proc/cmdline", sanitizeSensitiveText(procCmdline)),
     formatSubBlock("cgroup cpusets (effective)", cpusetLines),
     formatSubBlock("uptime", uptimeOut),
+    formatSubBlock(
+      `journalctl --list-boots -n ${BOOT_LIST_MAX_ENTRIES}`,
+      sanitizeSensitiveText(bootList),
+    ),
     formatSubBlock("free -h", freeOut),
     formatSubBlock("df -h", dfOut),
     formatSubBlock("lscpu", lscpuOut),
@@ -498,11 +521,32 @@ export async function collectDiagnosticBundle(
     ethtoolBlocks.push(formatSubBlock(`ethtool -S ${iface}`, stats));
   }
 
+  const nicStatsHistory = await runJournalctlWithFallback(
+    runCommand,
+    [
+      "-t",
+      "qitech-nic-stats",
+      "-n",
+      NIC_STATS_HISTORY_MAX_LINES,
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
+    {
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
+
   const section2Parts = [
     formatSubBlock("ip -d -s -s link", ipLinkOut),
     formatSubBlock("/sys/class/net statistics", sysNetStats),
     ...ethtoolBlocks,
     formatSubBlock("/proc/interrupts", procInterrupts),
+    formatSubBlock(
+      `NIC counter history (journalctl -t qitech-nic-stats -n ${NIC_STATS_HISTORY_MAX_LINES})`,
+      sanitizeSensitiveText(nicStatsHistory),
+    ),
   ];
   sections.push(
     formatSection(
@@ -551,15 +595,7 @@ export async function collectDiagnosticBundle(
 
   const kernelLogs = await runJournalctlWithFallback(
     runCommand,
-    [
-      "-k",
-      "-b",
-      "-n",
-      JOURNAL_MAX_LINES,
-      "--no-pager",
-      "-o",
-      "short-iso-precise",
-    ],
+    ["-k", "-n", JOURNAL_MAX_LINES, "--no-pager", "-o", "short-iso-precise"],
     {
       timeoutMs: JOURNAL_TIMEOUT_MS,
       maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
@@ -567,7 +603,7 @@ export async function collectDiagnosticBundle(
   );
   sections.push(
     formatSection(
-      `SECTION 4: KERNEL LOGS (journalctl -k -b -n ${JOURNAL_MAX_LINES})`,
+      `SECTION 4: KERNEL LOGS ACROSS BOOTS (journalctl -k -n ${JOURNAL_MAX_LINES})`,
       sanitizeSensitiveText(kernelLogs),
     ),
   );
@@ -577,7 +613,6 @@ export async function collectDiagnosticBundle(
     [
       "-u",
       "qitech-control-server",
-      "-b",
       "-n",
       JOURNAL_MAX_LINES,
       "--no-pager",
@@ -591,12 +626,12 @@ export async function collectDiagnosticBundle(
   );
   sections.push(
     formatSection(
-      `SECTION 5: FULL BACKEND SERVICE LOGS (journalctl -u qitech-control-server -b -n ${JOURNAL_MAX_LINES})`,
+      `SECTION 5: FULL BACKEND SERVICE LOGS ACROSS BOOTS (journalctl -u qitech-control-server -n ${JOURNAL_MAX_LINES})`,
       sanitizeSensitiveText(backendLogs),
     ),
   );
 
-  const prevBootLogs = await runJournalctlWithFallback(
+  const prevBootBackendLogs = await runJournalctlWithFallback(
     runCommand,
     [
       "-u",
@@ -604,7 +639,7 @@ export async function collectDiagnosticBundle(
       "-b",
       "-1",
       "-n",
-      "1000",
+      PREV_BOOT_BACKEND_LINES,
       "--no-pager",
       "-o",
       "short-iso-precise",
@@ -614,10 +649,37 @@ export async function collectDiagnosticBundle(
       maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
     },
   );
+  const prevBootKernelLogs = await runJournalctlWithFallback(
+    runCommand,
+    [
+      "-k",
+      "-b",
+      "-1",
+      "-n",
+      PREV_BOOT_KERNEL_LINES,
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
+    {
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    },
+  );
+  const section6Parts = [
+    formatSubBlock(
+      `journalctl -u qitech-control-server -b -1 -n ${PREV_BOOT_BACKEND_LINES}`,
+      sanitizeSensitiveText(prevBootBackendLogs),
+    ),
+    formatSubBlock(
+      `journalctl -k -b -1 -n ${PREV_BOOT_KERNEL_LINES}`,
+      sanitizeSensitiveText(prevBootKernelLogs),
+    ),
+  ];
   sections.push(
     formatSection(
-      "SECTION 6: PREVIOUS BOOT BACKEND LOGS TAIL (journalctl -u qitech-control-server -b -1 -n 1000)",
-      sanitizeSensitiveText(prevBootLogs),
+      "SECTION 6: PREVIOUS BOOT LOGS TAIL (-b -1)",
+      section6Parts.join("\n"),
     ),
   );
 
