@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveEthercatDisconnectError } from "@/client/ethercatDisconnectNotice";
 
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
@@ -15,37 +14,8 @@ vi.mock("@/routes/router", () => ({
   },
 }));
 
-describe("resolveEthercatDisconnectError", () => {
-  it("stores error on devices_error and clears on devices_done or op state", () => {
-    const t0 = 1_700_000_000_000;
-    const err = resolveEthercatDisconnectError(null, {
-      kind: "devices_error",
-      message: "EtherCAT runtime stopped",
-      ts: t0,
-    });
-    expect(err).toEqual({
-      message: "EtherCAT runtime stopped",
-      ts: t0,
-    });
-
-    expect(
-      resolveEthercatDisconnectError(err, { kind: "state", state: "lost" }),
-    ).toEqual(err);
-    expect(
-      resolveEthercatDisconnectError(err, { kind: "state", state: "preop" }),
-    ).toEqual(err);
-
-    expect(
-      resolveEthercatDisconnectError(err, { kind: "state", state: "op" }),
-    ).toBeNull();
-    expect(
-      resolveEthercatDisconnectError(err, { kind: "devices_done" }),
-    ).toBeNull();
-  });
-});
-
 describe("mainMessageHandler disconnect error tracking", () => {
-  it("sets lastEthercatDisconnectError, fires 15s toast, survives disconnect, and clears on op", async () => {
+  it("sets lastEthercatDisconnectError, fires 15s toast, survives disconnect and non-op states, and clears on op", async () => {
     toastErrorMock.mockReset();
     vi.resetModules();
 
@@ -83,6 +53,14 @@ describe("mainMessageHandler disconnect error tracking", () => {
       machines: null,
       ethercatInterfaceDiscovery: null,
     });
+    expect(store.getState().lastEthercatDisconnectError).toEqual({
+      message: errorMessage,
+      ts,
+    });
+
+    // Intermediate non-op states must NOT prematurely clear the error notice
+    handler({ name: "EthercatStateEvent", data: { State: "lost" }, ts: ts + 1000 });
+    handler({ name: "EthercatStateEvent", data: { State: "preop" }, ts: ts + 2000 });
     expect(store.getState().lastEthercatDisconnectError).toEqual({
       message: errorMessage,
       ts,

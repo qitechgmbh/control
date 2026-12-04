@@ -435,61 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn stalled_waiting_for_response_reinitializes_el6021_after_timeout() {
-        let mut iface = ModbusSerialInterface::new();
-        let mut dev = StubSerialInterface::new(true);
-        assert!(iface.initialize(&mut dev));
-        assert_eq!(dev.init_calls, 1);
-
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
-        let t0 = Instant::now();
-        iface.act(t0 + Duration::from_millis(50), &mut dev);
-        assert!(matches!(iface.state, State::WaitingForRequestAccept));
-
-        iface.act(t0 + Duration::from_millis(55), &mut dev);
-        assert!(matches!(iface.state, State::WaitingForResponse));
-
-        // Before 500 ms stall timeout, remains WaitingForResponse
-        iface.act(t0 + Duration::from_millis(200), &mut dev);
-        assert!(matches!(iface.state, State::WaitingForResponse));
-
-        // At 500 ms since entering WaitingForResponse, triggers EL6021 re-init
-        iface.act(t0 + Duration::from_millis(560), &mut dev);
-        assert_eq!(dev.init_calls, 2);
-        assert!(matches!(iface.state, State::ReadyToSend));
-    }
-
-    #[test]
-    fn stalled_request_accept_runs_multi_cycle_el6021_reinit_and_flushes_rx() {
-        let mut iface = ModbusSerialInterface::new();
-        let mut dev = StubSerialInterface::new(false);
-        assert!(iface.initialize(&mut dev));
-
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
-        let t0 = Instant::now();
-        iface.act(t0 + Duration::from_millis(50), &mut dev);
-        assert!(matches!(iface.state, State::WaitingForRequestAccept));
-
-        // Simulate multi-cycle EL6021 toggle resync + stale RX frame in buffer
-        dev.init_cycles_remaining = 2;
-        dev.stale_rx.push(vec![0xDE, 0xAD]);
-
-        // After 500 ms stall -> flushes RX, enters Reinitializing
-        iface.act(t0 + Duration::from_millis(560), &mut dev);
-        assert!(dev.stale_rx.is_empty());
-        assert!(matches!(iface.state, State::Reinitializing));
-
-        // Cycle 1 of re-init handshake still in progress
-        iface.act(t0 + Duration::from_millis(561), &mut dev);
-        assert!(matches!(iface.state, State::Reinitializing));
-
-        // Cycle 2 completes toggle handshake -> ReadyToSend
-        iface.act(t0 + Duration::from_millis(562), &mut dev);
-        assert!(matches!(iface.state, State::ReadyToSend));
-        assert_eq!(dev.init_calls, 4);
-    }
-
-    #[test]
     fn param_clear_extra_delay_extends_response_stall_timeout() {
         let mut iface = ModbusSerialInterface::new();
         let mut dev = StubSerialInterface::new(true);
@@ -523,30 +468,29 @@ mod tests {
 
         let mut iface = ModbusSerialInterface::new();
         let mut dev = EL6021::new();
-
-        // Complete initial EL6021 hardware init handshake.
-        assert!(!iface.initialize(&mut dev));
-        assert!(
-            dev.rxpdo
+        let init_req = |d: &EL6021| {
+            d.rxpdo
                 .com_rx_pdo_map_22_byte
                 .as_ref()
                 .unwrap()
                 .control
                 .init_request
-        );
-        dev.txpdo
-            .com_tx_pdo_map_22_byte
-            .as_mut()
-            .unwrap()
-            .status
-            .init_accepted = true;
+        };
+        let set_init_accepted = |d: &mut EL6021, v: bool| {
+            d.txpdo
+                .com_tx_pdo_map_22_byte
+                .as_mut()
+                .unwrap()
+                .status
+                .init_accepted = v;
+        };
+
+        // Complete initial EL6021 hardware init handshake.
         assert!(!iface.initialize(&mut dev));
-        dev.txpdo
-            .com_tx_pdo_map_22_byte
-            .as_mut()
-            .unwrap()
-            .status
-            .init_accepted = false;
+        assert!(init_req(&dev));
+        set_init_accepted(&mut dev, true);
+        assert!(!iface.initialize(&mut dev));
+        set_init_accepted(&mut dev, false);
         assert!(iface.initialize(&mut dev));
         assert!(matches!(iface.state, State::ReadyToSend));
 
@@ -559,39 +503,17 @@ mod tests {
         iface.act(t0 + Duration::from_millis(560), &mut dev);
         assert!(matches!(iface.state, State::Reinitializing));
         assert!(
-            dev.rxpdo
-                .com_rx_pdo_map_22_byte
-                .as_ref()
-                .unwrap()
-                .control
-                .init_request,
+            init_req(&dev),
             "stall recovery must assert real EL6021 init_request bit"
         );
 
         // Terminal acknowledges re-init -> clears init_request -> completes re-init.
-        dev.txpdo
-            .com_tx_pdo_map_22_byte
-            .as_mut()
-            .unwrap()
-            .status
-            .init_accepted = true;
+        set_init_accepted(&mut dev, true);
         iface.act(t0 + Duration::from_millis(561), &mut dev);
         assert!(matches!(iface.state, State::Reinitializing));
-        assert!(
-            !dev.rxpdo
-                .com_rx_pdo_map_22_byte
-                .as_ref()
-                .unwrap()
-                .control
-                .init_request
-        );
+        assert!(!init_req(&dev));
 
-        dev.txpdo
-            .com_tx_pdo_map_22_byte
-            .as_mut()
-            .unwrap()
-            .status
-            .init_accepted = false;
+        set_init_accepted(&mut dev, false);
         iface.act(t0 + Duration::from_millis(562), &mut dev);
         assert!(matches!(iface.state, State::ReadyToSend));
         assert_eq!(iface.consecutive_stalls, 1);
@@ -627,8 +549,12 @@ mod tests {
         assert!(iface.response.is_none());
         assert!(matches!(iface.state, State::WaitingForResponse));
 
-        // After 500 ms stall timeout, re-initializes EL6021 and returns to ReadyToSend.
+        // Stale RX byte queued before stall timeout must be flushed during re-init.
+        dev.stale_rx.push(vec![0xDE, 0xAD]);
+
+        // After 500 ms stall timeout, flushes RX, re-initializes EL6021, and returns to ReadyToSend.
         iface.act(t0 + Duration::from_millis(560), &mut dev);
+        assert!(dev.stale_rx.is_empty());
         assert_eq!(dev.init_calls, 2);
         assert!(matches!(iface.state, State::ReadyToSend));
 

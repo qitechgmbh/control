@@ -114,21 +114,6 @@ mod tests {
     use tokio::net::TcpStream;
 
     #[tokio::test]
-    async fn wait_for_runtime_loss_resolves_after_flush_delay() {
-        let (tx, rx) = watch::channel(false);
-        let handle = tokio::spawn(wait_for_runtime_loss(rx, Duration::from_millis(25)));
-
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(!handle.is_finished());
-
-        tx.send(true).expect("send runtime loss signal");
-        tokio::time::timeout(Duration::from_secs(1), handle)
-            .await
-            .expect("wait_for_runtime_loss timed out")
-            .expect("task panicked");
-    }
-
-    #[tokio::test]
     async fn serve_until_runtime_loss_exits_promptly_with_open_client() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

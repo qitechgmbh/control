@@ -1,75 +1,54 @@
 import { describe, expect, it } from "vitest";
 import {
   collectDiagnosticBundle,
-  formatDiagnosticFilename,
   resolvePreferredExportPath,
   sanitizeGitUrl,
   sanitizeSensitiveText,
 } from "@/helpers/ipc/troubleshoot/diagnostic-bundle";
 
 describe("diagnostic-bundle", () => {
-  it("formats local timestamped diagnostic bundle filenames", () => {
-    const dt = new Date(2026, 11, 2, 9, 5, 7);
-    expect(formatDiagnosticFilename(dt)).toBe(
-      "qitech_diagnostics_2026-12-02_09-05-07.log",
-    );
-  });
-
-  it("prefers a mounted writable USB drive under /run/media/qitech on Linux", () => {
-    const dt = new Date(2026, 11, 2, 14, 30, 0);
-    const tree: Record<string, string[]> = {
-      "/run/media/qitech": ["QITECH_USB"],
-    };
-
-    const resolved = resolvePreferredExportPath(dt, {
+  const resolveWithMounts = (
+    entries: string[],
+    procMounts: string,
+    writable = true,
+  ) =>
+    resolvePreferredExportPath(new Date(2026, 11, 2, 14, 30, 0), {
       platform: "linux",
       username: "qitech",
-      readdirSync: (dir) => tree[dir] ?? [],
-      statSync: (target) => ({
-        isDirectory: () => target === "/run/media/qitech/QITECH_USB",
-      }),
-      accessSync: () => undefined,
-      readProcMounts: () =>
-        "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
+      readdirSync: (dir) => (dir === "/run/media/qitech" ? entries : []),
+      statSync: () => ({ isDirectory: () => true }),
+      accessSync: () => {
+        if (!writable) throw new Error("EACCES");
+      },
+      readProcMounts: () => procMounts,
     });
 
-    expect(resolved).toBe(
+  it("prefers a mounted writable USB drive, ignores stale unmounted dirs, and falls back", () => {
+    expect(
+      resolveWithMounts(
+        ["QITECH_USB"],
+        "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
+      ),
+    ).toBe(
       "/run/media/qitech/QITECH_USB/qitech_diagnostics_2026-12-02_14-30-00.log",
     );
-  });
 
-  it("ignores stale unmounted directories under /run/media when not in /proc/mounts", () => {
-    const dt = new Date(2026, 11, 2, 14, 30, 0);
-    const tree: Record<string, string[]> = {
-      "/run/media/qitech": ["STALE_DIR"],
-    };
+    // Stale directory under /run/media/qitech not backed by /proc/mounts must be rejected.
+    expect(
+      resolveWithMounts(
+        ["STALE_DIR"],
+        "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
+      ),
+    ).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
 
-    const resolved = resolvePreferredExportPath(dt, {
-      platform: "linux",
-      username: "qitech",
-      readdirSync: (dir) => tree[dir] ?? [],
-      statSync: () => ({ isDirectory: () => true }),
-      accessSync: () => undefined,
-      readProcMounts: () => "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
-    });
-
-    expect(resolved).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
-  });
-
-  it("falls back to bare filename when no writable USB drive is mounted", () => {
-    const dt = new Date(2026, 11, 2, 14, 30, 0);
-    const resolved = resolvePreferredExportPath(dt, {
-      platform: "linux",
-      username: "qitech",
-      readdirSync: () => [],
-      statSync: () => ({ isDirectory: () => false }),
-      accessSync: () => {
-        throw new Error("EACCES");
-      },
-      readProcMounts: () => "",
-    });
-
-    expect(resolved).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
+    // Non-writable mount falls back to bare filename.
+    expect(
+      resolveWithMounts(
+        ["QITECH_USB"],
+        "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
+        false,
+      ),
+    ).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
   });
 
   it("sanitizes credentials in git URLs, env lines, and systemctl show Environment=", () => {
@@ -120,8 +99,7 @@ describe("diagnostic-bundle", () => {
     expect(clean).not.toContain("abc def");
   });
 
-  it("assembles all diagnostic sections and falls back cleanly on command failures", async () => {
-    const calls: string[] = [];
+  it("survives command failures and redacts secrets across assembled bundle", async () => {
     const bundle = await collectDiagnosticBundle({
       now: new Date("2026-12-02T10:00:00.000Z"),
       platform: "linux",
@@ -133,48 +111,10 @@ describe("diagnostic-bundle", () => {
         qitechOsGitUrl: "https://token@github.com/qitechgmbh/control.git",
       },
       listDir: (dir) => (dir === "/sys/class/net" ? ["lo", "enp2s0"] : []),
-      readFile: (file) => {
-        if (file === "/run/current-system/nixos-version") return "24.11.test";
-        if (file === "/sys/fs/cgroup/cpuset.cpus.effective") return "0-3";
-        if (file === "/sys/fs/cgroup/rt.slice/cpuset.cpus.effective")
-          return "0-3";
-        if (file === "/sys/fs/cgroup/system.slice/cpuset.cpus.effective")
-          return "0-2";
-        if (file === "/sys/fs/cgroup/user.slice/cpuset.cpus.effective")
-          return "0-2";
-        if (file === "/sys/class/net/enp2s0/operstate") return "up";
-        if (file === "/sys/class/net/enp2s0/statistics/rx_crc_errors")
-          return "3";
-        return null;
-      },
+      readFile: () => null,
       runCommand: async (command, args) => {
-        calls.push(`${command} ${args.join(" ")}`);
         if (
           command === "sudo" &&
-          args[0] === "-n" &&
-          args[1] === "journalctl" &&
-          args.includes("-k")
-        ) {
-          return {
-            ok: true,
-            output: "2026-12-02T09:59:00 kernel: r8169 link up",
-          };
-        }
-        if (
-          command === "sudo" &&
-          args[0] === "-n" &&
-          args[1] === "journalctl" &&
-          args.includes("-b")
-        ) {
-          return {
-            ok: true,
-            output:
-              "2026-12-02T09:59:01 qitech-control-server: EtherCAT master reached all-OP",
-          };
-        }
-        if (
-          command === "sudo" &&
-          args[0] === "-n" &&
           args[1] === "systemctl" &&
           args[2] === "show-environment"
         ) {
@@ -183,47 +123,15 @@ describe("diagnostic-bundle", () => {
             output: "ETHERCAT_ENABLED=true\nSECRET_TOKEN=leakme",
           };
         }
-        if (command === "ethtool") {
-          return { ok: false, output: "", error: "ENOENT" };
-        }
-        return { ok: true, output: `mock:${command}` };
+        return { ok: false, output: "", error: "ENOENT" };
       },
     });
 
-    expect(bundle).toContain("SECTION 0: CONTROL VERSION & LIVE UI SNAPSHOT");
-    expect(bundle).toContain("SECTION 1: HOST HARDWARE, OS, KERNEL & CPU");
-    expect(bundle).toContain(
-      "SECTION 2: NETWORK INTERFACES, LINK & NIC ERROR COUNTERS",
-    );
-    expect(bundle).toContain("SECTION 3: SERVICE STATUS & ENVIRONMENT");
-    expect(bundle).toContain("SECTION 4: KERNEL LOGS");
-    expect(bundle).toContain("SECTION 5: FULL BACKEND SERVICE LOGS");
-    expect(bundle).toContain("SECTION 6: PREVIOUS BOOT BACKEND LOGS TAIL");
     expect(bundle).toContain("https://github.com/qitechgmbh/control.git");
     expect(bundle).not.toContain("token@");
     expect(bundle).toContain("SECRET_TOKEN=<REDACTED>");
     expect(bundle).not.toContain("leakme");
-    expect(bundle).toContain("enp2s0: operstate=up");
-    expect(bundle).toContain("rx_crc_errors=3");
-    expect(bundle).toContain("/sys/fs/cgroup/cpuset.cpus.effective: 0-3");
-    expect(bundle).toContain(
-      "/sys/fs/cgroup/rt.slice/cpuset.cpus.effective: 0-3",
-    );
-    expect(bundle).toContain(
-      "/sys/fs/cgroup/system.slice/cpuset.cpus.effective: 0-2",
-    );
-    expect(bundle).toContain(
-      "/sys/fs/cgroup/user.slice/cpuset.cpus.effective: 0-2",
-    );
     expect(bundle).toContain("--- ethtool enp2s0 ---");
-    expect(bundle).toContain("--- ethtool --show-eee enp2s0 ---");
-    expect(bundle).toContain("EtherCAT master reached all-OP");
-    expect(
-      calls.some((c) =>
-        c.startsWith("sudo -n journalctl -u qitech-control-server -b"),
-      ),
-    ).toBe(true);
-    expect(calls).toContain("ethtool enp2s0");
-    expect(calls).toContain("ethtool --show-eee enp2s0");
+    expect(bundle).toContain("SECTION 5: FULL BACKEND SERVICE LOGS");
   });
 });

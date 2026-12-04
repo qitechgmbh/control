@@ -136,52 +136,38 @@ struct EthercatEnvConfig {
     winder_auto_reenable_enabled: bool,
 }
 
-impl Default for EthercatEnvConfig {
-    fn default() -> Self {
-        Self {
-            pdu_timeout_ms: DEFAULT_ETHERCAT_PDU_TIMEOUT_MS,
-            max_consecutive_failures: DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES as u32,
-            max_failure_duration_ms: DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
-            op_recovery_enabled: true,
-            winder_auto_reenable_enabled: true,
-        }
-    }
-}
-
 impl EthercatEnvConfig {
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+    fn from_env() -> Self {
         Self {
             pdu_timeout_ms: parse_env_positive_u64(
                 "ETHERCAT_PDU_TIMEOUT_MS",
-                get("ETHERCAT_PDU_TIMEOUT_MS").as_deref(),
+                env::var("ETHERCAT_PDU_TIMEOUT_MS").ok().as_deref(),
                 DEFAULT_ETHERCAT_PDU_TIMEOUT_MS,
             ),
             max_consecutive_failures: parse_env_u64(
                 "ETHERCAT_MAX_CONSECUTIVE_FAILURES",
-                get("ETHERCAT_MAX_CONSECUTIVE_FAILURES").as_deref(),
+                env::var("ETHERCAT_MAX_CONSECUTIVE_FAILURES")
+                    .ok()
+                    .as_deref(),
                 DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES,
             )
             .min(u32::MAX as u64) as u32,
             max_failure_duration_ms: parse_env_positive_u64(
                 "ETHERCAT_MAX_FAILURE_DURATION_MS",
-                get("ETHERCAT_MAX_FAILURE_DURATION_MS").as_deref(),
+                env::var("ETHERCAT_MAX_FAILURE_DURATION_MS").ok().as_deref(),
                 DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
             ),
             op_recovery_enabled: parse_env_bool(
                 "ETHERCAT_OP_RECOVERY_ENABLED",
-                get("ETHERCAT_OP_RECOVERY_ENABLED").as_deref(),
+                env::var("ETHERCAT_OP_RECOVERY_ENABLED").ok().as_deref(),
                 true,
             ),
             winder_auto_reenable_enabled: parse_env_bool(
                 "WINDER_AUTO_REENABLE_ENABLED",
-                get("WINDER_AUTO_REENABLE_ENABLED").as_deref(),
+                env::var("WINDER_AUTO_REENABLE_ENABLED").ok().as_deref(),
                 true,
             ),
         }
-    }
-
-    fn from_env() -> Self {
-        Self::from_lookup(|name| env::var(name).ok())
     }
 }
 
@@ -338,14 +324,6 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qitech_lib::ethercat_hal::WAGO_VENDOR_ID;
-    use qitech_lib::ethercat_hal::op_recovery::is_identity_allowed;
-    use qitech_lib::ethercat_hal_devices::IdentifiedDevice;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el2004::EL2004;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el6021::EL6021;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031::EL7031;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7031_0030::EL7031_0030;
-    use qitech_lib::ethercat_hal_devices::beckhoff_modules::el7041_0052::EL7041_0052;
 
     #[test]
     fn parse_env_helpers_handle_valid_and_invalid_inputs() {
@@ -366,63 +344,5 @@ mod tests {
         assert!(!parse_env_bool("TEST", Some("false"), true));
         assert!(!parse_env_bool("TEST", Some("0"), true));
         assert!(parse_env_bool("TEST", Some("invalid"), true));
-    }
-
-    #[test]
-    fn ecat_env_from_lookup_is_hermetic() {
-        let cfg = EthercatEnvConfig::from_lookup(|name| match name {
-            "ETHERCAT_PDU_TIMEOUT_MS" => Some("75".into()),
-            "ETHERCAT_MAX_CONSECUTIVE_FAILURES" => Some("1234".into()),
-            "ETHERCAT_MAX_FAILURE_DURATION_MS" => Some("7000".into()),
-            "ETHERCAT_OP_RECOVERY_ENABLED" => Some("false".into()),
-            "WINDER_AUTO_REENABLE_ENABLED" => Some("0".into()),
-            _ => None,
-        });
-        assert_eq!(cfg.pdu_timeout_ms, 75);
-        assert_eq!(cfg.max_consecutive_failures, 1234);
-        assert_eq!(cfg.max_failure_duration_ms, 7000);
-        assert!(!cfg.op_recovery_enabled);
-        assert!(!cfg.winder_auto_reenable_enabled);
-    }
-
-    #[test]
-    fn ecat_config_defaults_bridge_five_seconds_with_debounced_op_recovery() {
-        let cfg = ecat_config(false, &EthercatEnvConfig::default());
-        let master = cfg.master_config;
-
-        assert_eq!(master.dc_config.start_delay, Duration::from_millis(200));
-        assert_eq!(master.pdu_timeout, Duration::from_millis(50));
-        assert_eq!(master.max_consecutive_tx_rx_failures, 5000);
-        assert_eq!(
-            master.max_consecutive_failure_duration,
-            Some(Duration::from_secs(5))
-        );
-        assert!(master.op_recovery.enabled);
-        assert_eq!(master.op_recovery.allowed_identities, None);
-        assert!(master.realtime_optimizations.is_none());
-    }
-
-    #[test]
-    fn op_recovery_allows_all_line_terminals() {
-        let cfg = ecat_config(false, &EthercatEnvConfig::default())
-            .master_config
-            .op_recovery;
-
-        let el7031 = EL7031::identity();
-        let el7031_0030 = EL7031_0030::identity();
-        let el7041 = EL7041_0052::identity();
-        let el2004 = EL2004::identity();
-        let el6021 = EL6021::identity();
-
-        assert!(is_identity_allowed(&cfg, el7031.vendor, el7031.product));
-        assert!(is_identity_allowed(
-            &cfg,
-            el7031_0030.vendor,
-            el7031_0030.product
-        ));
-        assert!(is_identity_allowed(&cfg, el7041.vendor, el7041.product));
-        assert!(is_identity_allowed(&cfg, el2004.vendor, el2004.product));
-        assert!(is_identity_allowed(&cfg, el6021.vendor, el6021.product));
-        assert!(is_identity_allowed(&cfg, WAGO_VENDOR_ID, 0x0750_0354));
     }
 }

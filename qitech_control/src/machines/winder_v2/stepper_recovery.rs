@@ -430,18 +430,27 @@ pub fn poll_axis_enable_recovery(
 mod tests {
     use super::*;
 
-    fn inp(
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        r: &mut AxisEnableRecovery,
+        t0: Instant,
+        ms: u64,
+        wanted: bool,
         ready_to_enable: bool,
         ready: bool,
         error: bool,
         bus_operational: bool,
-    ) -> AxisRecoveryInput {
-        AxisRecoveryInput {
-            ready_to_enable,
-            ready,
-            error,
-            bus_operational,
-        }
+    ) -> AxisRecoveryAction {
+        r.update(
+            wanted,
+            AxisRecoveryInput {
+                ready_to_enable,
+                ready,
+                error,
+                bus_operational,
+            },
+            t0 + Duration::from_millis(ms),
+        )
     }
 
     #[test]
@@ -449,50 +458,29 @@ mod tests {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
         assert_eq!(
-            r.update(true, inp(true, true, false, true), t0),
+            step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
 
         // Ready drops while OP -> debounce 20ms -> pulse low 120ms -> SetEnabled(true)
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(5)
-            ),
+            step(&mut r, t0, 5, true, true, false, false, true),
             AxisRecoveryAction::None
         );
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(25)
-            ),
+            step(&mut r, t0, 25, true, true, false, false, true),
             AxisRecoveryAction::SetEnabled(false)
         );
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(144)
-            ),
+            step(&mut r, t0, 144, true, true, false, false, true),
             AxisRecoveryAction::None
         );
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(145)
-            ),
+            step(&mut r, t0, 145, true, true, false, false, true),
             AxisRecoveryAction::SetEnabled(true)
         );
-
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, true),
-                t0 + Duration::from_millis(160)
-            ),
+            step(&mut r, t0, 160, true, true, true, false, true),
             AxisRecoveryAction::None
         );
         assert_eq!(
@@ -506,54 +494,31 @@ mod tests {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
         assert_eq!(
-            r.update(true, inp(true, true, false, true), t0),
+            step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
 
         // Bus leaves OP -> emits SetEnabled(false) and enters WaitingBusOp
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, false),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut r, t0, 10, true, true, true, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
 
-        // Bus returns to OP with STALE ready=true -> must NOT short-circuit to Idle!
+        // Bus returns to OP with STALE ready=true -> must NOT short-circuit before PULSE_LOW
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, true),
-                t0 + Duration::from_millis(200)
-            ),
+            step(&mut r, t0, 200, true, true, true, false, true),
             AxisRecoveryAction::None
         );
-        // Still in PulsingLow with stale ready=true -> must NOT short-circuit before PULSE_LOW
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, true),
-                t0 + Duration::from_millis(250)
-            ),
+            step(&mut r, t0, 250, true, true, true, false, true),
             AxisRecoveryAction::None
         );
-        // After PULSE_LOW -> MUST emit SetEnabled(true)
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, true),
-                t0 + Duration::from_millis(320)
-            ),
+            step(&mut r, t0, 320, true, true, true, false, true),
             AxisRecoveryAction::SetEnabled(true)
         );
-        // Now in WaitingReady -> ready=true completes recovery
         assert_eq!(
-            r.update(
-                true,
-                inp(true, true, false, true),
-                t0 + Duration::from_millis(330)
-            ),
+            step(&mut r, t0, 330, true, true, true, false, true),
             AxisRecoveryAction::None
         );
         assert_eq!(
@@ -567,62 +532,33 @@ mod tests {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
         assert_eq!(
-            r.update(true, inp(true, true, false, true), t0),
+            step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
 
-        // Leave OP
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut r, t0, 10, true, false, false, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
-        // Bus returns OP, but !ready_to_enable -> stays in WaitingBusOp
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, true),
-                t0 + Duration::from_millis(100)
-            ),
+            step(&mut r, t0, 100, true, false, false, false, true),
             AxisRecoveryAction::None
         );
-        // Now ready_to_enable -> enters PulsingLow
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(150)
-            ),
+            step(&mut r, t0, 150, true, true, false, false, true),
             AxisRecoveryAction::None
         );
-        // At PULSE_LOW elapsed, drive has error -> must NOT emit SetEnabled(true)
+        // At PULSE_LOW elapsed: error or !ready_to_enable must block SetEnabled(true)
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, true, true),
-                t0 + Duration::from_millis(300)
-            ),
+            step(&mut r, t0, 300, true, true, false, true, true),
             AxisRecoveryAction::None
         );
-        // Error clears but !ready_to_enable -> still must NOT emit SetEnabled(true)
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, true),
-                t0 + Duration::from_millis(350)
-            ),
+            step(&mut r, t0, 350, true, false, false, false, true),
             AxisRecoveryAction::None
         );
-        // Both !error and ready_to_enable -> emits SetEnabled(true)
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(360)
-            ),
+            step(&mut r, t0, 360, true, true, false, false, true),
             AxisRecoveryAction::SetEnabled(true)
         );
     }
@@ -635,23 +571,15 @@ mod tests {
         });
         let t0 = Instant::now();
         assert_eq!(
-            r.update(true, inp(true, true, false, true), t0),
+            step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
         assert_eq!(
-            r.update(
-                true,
-                inp(true, false, false, false),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut r, t0, 10, true, true, false, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
         assert!(matches!(
-            r.update(
-                true,
-                inp(true, false, false, false),
-                t0 + Duration::from_millis(2010)
-            ),
+            step(&mut r, t0, 2010, true, true, false, false, false),
             AxisRecoveryAction::TripToStandby { .. }
         ));
 
@@ -660,15 +588,11 @@ mod tests {
             ..AxisRecoveryConfig::default()
         });
         assert_eq!(
-            disabled.update(true, inp(true, true, false, true), t0),
+            step(&mut disabled, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
         assert!(matches!(
-            disabled.update(
-                true,
-                inp(true, false, false, true),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut disabled, t0, 10, true, true, false, false, true),
             AxisRecoveryAction::TripToStandby { .. }
         ));
     }
@@ -678,54 +602,30 @@ mod tests {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
         assert_eq!(
-            r.update(true, inp(true, true, false, true), t0),
+            step(&mut r, t0, 0, true, true, true, false, true),
             AxisRecoveryAction::None
         );
 
         // 1.7s link drop + 5 lib OP attempts (~5.3s) = 7.0s total !bus_operational must NOT trip.
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut r, t0, 10, true, false, false, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(7010)
-            ),
+            step(&mut r, t0, 7010, true, false, false, false, false),
             AxisRecoveryAction::None
         );
-
-        // Bus returns OP, but drive not yet ready_to_enable -> enters WaitingReadyToEnable.
+        // Bus returns OP, !ready_to_enable -> WaitingReadyToEnable; second drop gets a fresh timer.
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, true),
-                t0 + Duration::from_millis(7100)
-            ),
+            step(&mut r, t0, 7100, true, false, false, false, true),
             AxisRecoveryAction::None
         );
-
-        // Second bus drop during WaitingReadyToEnable -> fresh WaitingBusOp { since } timer!
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(7200)
-            ),
+            step(&mut r, t0, 7200, true, false, false, false, false),
             AxisRecoveryAction::SetEnabled(false)
         );
-        // 7s into the second drop (14.2s since first drop) must still be within fresh 11.5s budget.
         assert_eq!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(14200)
-            ),
+            step(&mut r, t0, 14200, true, false, false, false, false),
             AxisRecoveryAction::None
         );
     }
@@ -735,19 +635,96 @@ mod tests {
         let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
         let t0 = Instant::now();
 
-        // Standby while bus not OP -> no trip.
         assert_eq!(
-            r.update(false, inp(false, false, false, false), t0),
+            step(&mut r, t0, 0, false, false, false, false, false),
             AxisRecoveryAction::None
         );
-        // Activating axis while subdevice is still out of OP -> immediate TripToStandby.
         assert!(matches!(
-            r.update(
-                true,
-                inp(false, false, false, false),
-                t0 + Duration::from_millis(10)
-            ),
+            step(&mut r, t0, 10, true, false, false, false, false),
             AxisRecoveryAction::TripToStandby { .. }
         ));
+    }
+
+    #[test]
+    fn trips_on_waiting_ready_to_enable_or_continuous_error_timeout() {
+        let t0 = Instant::now();
+
+        // Bus returns OP, but drive stays !ready_to_enable (e.g. 24V motor power off) -> trips at 4s.
+        let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        assert_eq!(
+            step(&mut r, t0, 0, true, true, true, false, true),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            step(&mut r, t0, 10, true, false, false, false, false),
+            AxisRecoveryAction::SetEnabled(false)
+        );
+        assert_eq!(
+            step(&mut r, t0, 100, true, false, false, false, true),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            step(&mut r, t0, 4099, true, false, false, false, true),
+            AxisRecoveryAction::None
+        );
+        assert!(matches!(
+            step(&mut r, t0, 4100, true, false, false, false, true),
+            AxisRecoveryAction::TripToStandby { .. }
+        ));
+
+        // Continuous drive error while OP -> trips past 4s.
+        let mut err_r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        assert_eq!(
+            step(&mut err_r, t0, 0, true, true, true, false, true),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            step(&mut err_r, t0, 10, true, false, false, true, true),
+            AxisRecoveryAction::None
+        );
+        assert_eq!(
+            step(&mut err_r, t0, 4010, true, false, false, true, true),
+            AxisRecoveryAction::None
+        );
+        assert!(matches!(
+            step(&mut err_r, t0, 4011, true, false, false, true, true),
+            AxisRecoveryAction::TripToStandby { .. }
+        ));
+    }
+
+    #[test]
+    fn trips_after_exhausting_reenable_attempts_when_drive_never_becomes_ready() {
+        let mut r = AxisEnableRecovery::new(AxisRecoveryConfig::default());
+        let t0 = Instant::now();
+        assert_eq!(
+            step(&mut r, t0, 0, true, true, true, false, true),
+            AxisRecoveryAction::None
+        );
+
+        let mut ms = 10u64;
+        for attempt in 0..MAX_ATTEMPTS {
+            assert_eq!(
+                step(&mut r, t0, ms, true, true, false, false, true),
+                AxisRecoveryAction::None
+            );
+            ms += 20;
+            assert_eq!(
+                step(&mut r, t0, ms, true, true, false, false, true),
+                AxisRecoveryAction::SetEnabled(false)
+            );
+            ms += 120;
+            assert_eq!(
+                step(&mut r, t0, ms, true, true, false, false, true),
+                AxisRecoveryAction::SetEnabled(true)
+            );
+            ms += 500;
+            let outcome = step(&mut r, t0, ms, true, true, false, false, true);
+            if attempt + 1 < MAX_ATTEMPTS {
+                assert_eq!(outcome, AxisRecoveryAction::None);
+                ms += 10;
+            } else {
+                assert!(matches!(outcome, AxisRecoveryAction::TripToStandby { .. }));
+            }
+        }
     }
 }
