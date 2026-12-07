@@ -13,7 +13,7 @@ use qitech_lib::units::angular_velocity::revolution_per_minute;
 use qitech_lib::units::thermodynamic_temperature::degree_celsius;
 use qitech_lib::units::volume_rate::liter_per_minute;
 
-use super::AquapathV1;
+use super::Aquapath;
 use super::controller::Controller;
 use super::controller::ControllerNotice;
 use super::controller::CoolingMode;
@@ -28,11 +28,11 @@ const PUMP_COOLDOWN_MIN_TEMPERATURE_BOUNDS: (f64, f64) = (10.0, 80.0);
 
 /// Picks one reservoir out of the machine.
 ///
-/// Framework callbacks must be plain `fn(&mut AquapathV1)` pointers that cannot capture
+/// Framework callbacks must be plain `fn(&mut Aquapath<LEFT_HEATED>)` pointers that cannot capture
 /// anything, so the side is carried in the type instead:
-/// `AquapathV1::on_pid_changed::<Left>` coerces to such a pointer.
+/// `Aquapath::<LEFT_HEATED>::on_pid_changed::<Left>` coerces to such a pointer.
 pub trait Side {
-    fn reservoir(machine: &mut AquapathV1) -> &mut Reservoir;
+    fn reservoir<const LEFT_HEATED: bool>(machine: &mut Aquapath<LEFT_HEATED>) -> &mut Reservoir;
 }
 
 pub enum Left {}
@@ -40,13 +40,13 @@ pub enum Left {}
 pub enum Right {}
 
 impl Side for Left {
-    fn reservoir(machine: &mut AquapathV1) -> &mut Reservoir {
+    fn reservoir<const LEFT_HEATED: bool>(machine: &mut Aquapath<LEFT_HEATED>) -> &mut Reservoir {
         &mut machine.left
     }
 }
 
 impl Side for Right {
-    fn reservoir(machine: &mut AquapathV1) -> &mut Reservoir {
+    fn reservoir<const LEFT_HEATED: bool>(machine: &mut Aquapath<LEFT_HEATED>) -> &mut Reservoir {
         &mut machine.right
     }
 }
@@ -276,10 +276,14 @@ impl Reservoir {
 // The two builders below are deliberately spelled out per side. `#[machine_build]`
 // validates every `config()` path against the schema at compile time, and only accepts
 // a string literal written directly in the call — so the paths cannot be assembled
-// from a side prefix without giving up that check.
+// from a side prefix without giving up that check. The single-heated schema has the same
+// body (see the schema test in `mod.rs`), so this check covers it too.
 impl Reservoir {
-    #[machine_build(AquapathV1)]
-    pub fn build_left(ctx: &mut BuildContext, controller: Controller) -> BuildResult<Self> {
+    #[machine_build(AquapathDualHeated)]
+    pub fn build_left<const LEFT_HEATED: bool>(
+        ctx: &mut BuildContext,
+        controller: Controller,
+    ) -> BuildResult<Self> {
         Ok(Self {
             label: "Left Reservoir",
             controller,
@@ -316,47 +320,55 @@ impl Reservoir {
             config: ReservoirConfig {
                 target_temperature: ctx
                     .config::<f64>("left_target_temperature")
-                    .on_external_changed(AquapathV1::on_target_temperature_changed::<Left>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_target_temperature_changed::<Left>,
+                    )
                     .default(25.0)
                     .maximum(80.0)
                     .minimum(0.0)
                     .build()?,
                 fan_max_revolutions: ctx
                     .config::<f64>("left_fan_max_revolutions")
-                    .on_external_changed(AquapathV1::on_fan_max_revolutions_changed::<Left>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_fan_max_revolutions_changed::<Left>,
+                    )
                     .default(100.0)
                     .minimum(0.0)
                     .maximum(100.0)
                     .build()?,
                 heating_tolerance: ctx
                     .config::<f64>("left_tolerance_config.heating")
-                    .on_external_changed(AquapathV1::on_heating_tolerance_changed::<Left>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_heating_tolerance_changed::<Left>,
+                    )
                     .default(0.4)
                     .build()?,
                 cooling_tolerance: ctx
                     .config::<f64>("left_tolerance_config.cooling")
-                    .on_external_changed(AquapathV1::on_cooling_tolerance_changed::<Left>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_cooling_tolerance_changed::<Left>,
+                    )
                     .default(0.8)
                     .build()?,
                 pid_kp: ctx
                     .config::<f64>("left_pid_config.kp")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Left>)
-                    .default(AquapathV1::DEFAULT_PID_KP)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Left>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KP)
                     .build()?,
                 pid_ki: ctx
                     .config::<f64>("left_pid_config.ki")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Left>)
-                    .default(AquapathV1::DEFAULT_PID_KI)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Left>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KI)
                     .build()?,
                 pid_kd: ctx
                     .config::<f64>("left_pid_config.kd")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Left>)
-                    .default(AquapathV1::DEFAULT_PID_KD)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Left>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KD)
                     .build()?,
                 thermal_flow_settle_duration: ctx
                     .config::<f64>("left_thermal_flow_settle_duration")
                     .on_external_changed(
-                        AquapathV1::on_thermal_flow_settle_duration_changed::<Left>,
+                        Aquapath::<LEFT_HEATED>::on_thermal_flow_settle_duration_changed::<Left>,
                     )
                     .default(0.0)
                     .minimum(0.0)
@@ -365,7 +377,7 @@ impl Reservoir {
                 pump_cooldown_min_temperature: ctx
                     .config::<f64>("left_pump_cooldown_min_temperature")
                     .on_external_changed(
-                        AquapathV1::on_pump_cooldown_min_temperature_changed::<Left>,
+                        Aquapath::<LEFT_HEATED>::on_pump_cooldown_min_temperature_changed::<Left>,
                     )
                     .default(32.0)
                     .minimum(10.0)
@@ -375,8 +387,11 @@ impl Reservoir {
         })
     }
 
-    #[machine_build(AquapathV1)]
-    pub fn build_right(ctx: &mut BuildContext, controller: Controller) -> BuildResult<Self> {
+    #[machine_build(AquapathDualHeated)]
+    pub fn build_right<const LEFT_HEATED: bool>(
+        ctx: &mut BuildContext,
+        controller: Controller,
+    ) -> BuildResult<Self> {
         Ok(Self {
             label: "Right Reservoir",
             controller,
@@ -413,47 +428,55 @@ impl Reservoir {
             config: ReservoirConfig {
                 target_temperature: ctx
                     .config::<f64>("right_target_temperature")
-                    .on_external_changed(AquapathV1::on_target_temperature_changed::<Right>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_target_temperature_changed::<Right>,
+                    )
                     .default(25.0)
                     .maximum(80.0)
                     .minimum(0.0)
                     .build()?,
                 fan_max_revolutions: ctx
                     .config::<f64>("right_fan_max_revolutions")
-                    .on_external_changed(AquapathV1::on_fan_max_revolutions_changed::<Right>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_fan_max_revolutions_changed::<Right>,
+                    )
                     .default(100.0)
                     .minimum(0.0)
                     .maximum(100.0)
                     .build()?,
                 heating_tolerance: ctx
                     .config::<f64>("right_tolerance_config.heating")
-                    .on_external_changed(AquapathV1::on_heating_tolerance_changed::<Right>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_heating_tolerance_changed::<Right>,
+                    )
                     .default(0.4)
                     .build()?,
                 cooling_tolerance: ctx
                     .config::<f64>("right_tolerance_config.cooling")
-                    .on_external_changed(AquapathV1::on_cooling_tolerance_changed::<Right>)
+                    .on_external_changed(
+                        Aquapath::<LEFT_HEATED>::on_cooling_tolerance_changed::<Right>,
+                    )
                     .default(0.8)
                     .build()?,
                 pid_kp: ctx
                     .config::<f64>("right_pid_config.kp")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Right>)
-                    .default(AquapathV1::DEFAULT_PID_KP)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Right>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KP)
                     .build()?,
                 pid_ki: ctx
                     .config::<f64>("right_pid_config.ki")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Right>)
-                    .default(AquapathV1::DEFAULT_PID_KI)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Right>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KI)
                     .build()?,
                 pid_kd: ctx
                     .config::<f64>("right_pid_config.kd")
-                    .on_external_changed(AquapathV1::on_pid_changed::<Right>)
-                    .default(AquapathV1::DEFAULT_PID_KD)
+                    .on_external_changed(Aquapath::<LEFT_HEATED>::on_pid_changed::<Right>)
+                    .default(Aquapath::<LEFT_HEATED>::DEFAULT_PID_KD)
                     .build()?,
                 thermal_flow_settle_duration: ctx
                     .config::<f64>("right_thermal_flow_settle_duration")
                     .on_external_changed(
-                        AquapathV1::on_thermal_flow_settle_duration_changed::<Right>,
+                        Aquapath::<LEFT_HEATED>::on_thermal_flow_settle_duration_changed::<Right>,
                     )
                     .default(0.0)
                     .minimum(0.0)
@@ -462,7 +485,7 @@ impl Reservoir {
                 pump_cooldown_min_temperature: ctx
                     .config::<f64>("right_pump_cooldown_min_temperature")
                     .on_external_changed(
-                        AquapathV1::on_pump_cooldown_min_temperature_changed::<Right>,
+                        Aquapath::<LEFT_HEATED>::on_pump_cooldown_min_temperature_changed::<Right>,
                     )
                     .default(32.0)
                     .minimum(10.0)

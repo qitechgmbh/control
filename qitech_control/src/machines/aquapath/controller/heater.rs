@@ -11,8 +11,11 @@ use super::timing::Timer;
 
 /// Owns the heating element: its relay, the PID driving it, and the PWM window the
 /// duty cycle is sliced out of.
+///
+/// A loop without a heating element (the cool-only left side of an Aquapath V2) has no
+/// relay: the PID still runs, but nothing is ever switched and no energy is booked.
 pub struct HeaterController {
-    relay: DwellRelay,
+    relay: Option<DwellRelay>,
     pid: PidController,
     duty: f64,
     window_start: Instant,
@@ -22,7 +25,7 @@ pub struct HeaterController {
 }
 
 impl HeaterController {
-    pub fn new(relay: DwellRelay, gains: PidGains, now: Instant) -> Self {
+    pub fn new(relay: Option<DwellRelay>, gains: PidGains, now: Instant) -> Self {
         Self {
             relay,
             pid: PidController::new(gains.kp, gains.ki, gains.kd),
@@ -34,12 +37,16 @@ impl HeaterController {
         }
     }
 
+    pub fn is_installed(&self) -> bool {
+        self.relay.is_some()
+    }
+
     pub fn is_on(&self) -> bool {
-        self.relay.is_on()
+        self.relay.as_ref().is_some_and(DwellRelay::is_on)
     }
 
     pub fn power(&self, config: &ControllerConfig) -> f64 {
-        if self.relay.is_on() {
+        if self.is_on() {
             config.heating_element_power
         } else {
             0.0
@@ -114,8 +121,9 @@ impl HeaterController {
 
     /// Normal, dwell-limited switching for ordinary demand changes.
     pub fn request(&mut self, on: bool, now: Instant, config: &ControllerConfig) {
-        self.relay
-            .request(on, now, config.relay_min_on_time, config.relay_min_off_time);
+        if let Some(relay) = &mut self.relay {
+            relay.request(on, now, config.relay_min_on_time, config.relay_min_off_time);
+        }
     }
 
     /// Cuts the element immediately, ignoring the dwell.
@@ -124,7 +132,9 @@ impl HeaterController {
     /// element may never stay energized past the cycle in which flow is lost, so this
     /// path cannot be subject to `relay_min_on_time` the way duty cycling is.
     pub fn force_off(&mut self, now: Instant) {
-        self.relay.force_off(now);
+        if let Some(relay) = &mut self.relay {
+            relay.force_off(now);
+        }
     }
 
     /// Inside the deadband: park the element and drop PID memory, so the integral term
@@ -133,5 +143,37 @@ impl HeaterController {
         self.request(false, now, config);
         self.duty = 0.0;
         self.pid.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use super::ControllerConfig;
+    use super::HeaterController;
+    use super::PidGains;
+
+    #[test]
+    fn heater_without_relay_never_turns_on() {
+        let config = ControllerConfig::default();
+        let start = Instant::now();
+        let gains = PidGains {
+            kp: 0.16,
+            ki: 0.02,
+            kd: 0.0,
+        };
+        let mut heater = HeaterController::new(None, gains, start);
+
+        // Far below target: an installed heater would switch on at full power here.
+        let now = start + Duration::from_secs(60);
+        heater.tick(50.0, now, &config);
+        heater.drive(50.0, now, 1.0, &config);
+
+        assert!(!heater.is_installed());
+        assert!(!heater.is_on());
+        assert_eq!(heater.power(&config), 0.0);
+        assert_eq!(heater.total_energy(), 0.0);
     }
 }

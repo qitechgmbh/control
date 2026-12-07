@@ -1,13 +1,15 @@
 use std::fmt;
 
 use qitech_framework::EnumProperty;
-use qitech_framework::Machine;
+use qitech_framework::MachineIdentification;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
 use qitech_framework::machine::EventEmitter;
+use qitech_framework::machine::MachineDescriptor;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::units::ThermodynamicTemperature;
 use qitech_framework::units::thermodynamic_temperature::degree_celsius;
+use qitech_framework::vendors;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -22,6 +24,11 @@ pub mod controller;
 pub mod new;
 pub mod reservoir;
 
+/// The 2025 Aquapath: both reservoirs heat and cool.
+pub type AquapathDualHeated = Aquapath<true>;
+/// The 2026 Aquapath: only the right reservoir has a heater, the left one can only cool.
+pub type AquapathSingleHeated = Aquapath<false>;
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default, EnumProperty)]
 pub enum AquapathV1Mode {
     #[default]
@@ -35,8 +42,8 @@ impl fmt::Display for AquapathV1Mode {
     }
 }
 
-#[derive(Machine)]
-pub struct AquapathV1 {
+/// `LEFT_HEATED` is the only difference between the variants (besides identification).
+pub struct Aquapath<const LEFT_HEATED: bool> {
     mode: AquapathV1Mode,
     mode_state: StateProperty<AquapathV1Mode>,
     ambient_temperature_calibration: ThermodynamicTemperature,
@@ -46,13 +53,32 @@ pub struct AquapathV1 {
     notice_event_emitter: EventEmitter<NoticeEvent>,
 }
 
-impl fmt::Display for AquapathV1 {
+impl MachineDescriptor for AquapathDualHeated {
+    const IDENTIFICATION: MachineIdentification = MachineIdentification {
+        vendor_id: vendors::QITECH.id,
+        machine_id: 9,
+    };
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_dual_heated.yaml");
+}
+
+impl MachineDescriptor for AquapathSingleHeated {
+    const IDENTIFICATION: MachineIdentification = MachineIdentification {
+        vendor_id: vendors::QITECH.id,
+        machine_id: 11,
+    };
+    const SCHEMA: &'static str = include_str!("../../../schemas/aquapath_single_heated.yaml");
+}
+
+impl<const LEFT_HEATED: bool> fmt::Display for Aquapath<LEFT_HEATED> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AquapathV1")
+        match LEFT_HEATED {
+            true => write!(f, "AquapathDualHeated"),
+            false => write!(f, "AquapathSingleHeated"),
+        }
     }
 }
 
-impl AquapathV1 {
+impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
     pub const DEFAULT_PID_KP: f64 = 0.16;
     pub const DEFAULT_PID_KI: f64 = 0.02;
     pub const DEFAULT_PID_KD: f64 = 0.0;
@@ -159,5 +185,24 @@ impl AquapathV1 {
             title,
             message: message.to_owned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qitech_framework::machine::MachineDescriptor;
+
+    use super::AquapathDualHeated;
+    use super::AquapathSingleHeated;
+
+    /// Both variants register the same properties and `#[machine_build]` only checks the
+    /// dual-heated schema, so the schemas may differ only in `identification`.
+    #[test]
+    fn schemas_differ_only_in_identification() {
+        let body = |schema: &'static str| schema.split_once("\nmeasurements:").unwrap().1;
+        assert_eq!(
+            body(AquapathDualHeated::SCHEMA),
+            body(AquapathSingleHeated::SCHEMA)
+        );
     }
 }

@@ -1,6 +1,6 @@
 /**
- * @file Aquapath1Namespace.ts
- * @description TypeScript implementation of Aquapath1 namespace with Zod schema validation.
+ * @file AquapathNamespace.ts
+ * @description TypeScript implementation of Aquapath namespace with Zod schema validation.
  */
 
 import { StoreApi } from "zustand";
@@ -14,7 +14,7 @@ import {
   NamespaceId,
   createNamespaceHookImplementation,
   ThrottledStoreUpdater,
-} from "../../../client/socketioStore";
+} from "@/client/socketioStore";
 import { MachineIdentificationUnique } from "@/machines/types";
 import { useMemo } from "react";
 import { createTimeSeries, TimeSeries } from "@/lib/timeseries";
@@ -162,7 +162,7 @@ export type ModeState = z.infer<typeof modeStateSchema>;
 export type LiveValuesEvent = z.infer<typeof liveValuesEventSchema>;
 export type StateEvent = z.infer<typeof stateEventSchema>;
 
-export type Aquapath1NamespaceStore = {
+export type AquapathNamespaceStore = {
   // Single state event from server
   state: StateEvent | null;
   defaultState: StateEvent | null;
@@ -234,9 +234,9 @@ const {
  * Factory function to create a new Aquapath namespace store
  * @returns A new Zustand store instance for Aquapath namespace
  */
-export const createAquapath1NamespaceStore =
-  (): StoreApi<Aquapath1NamespaceStore> => {
-    return create<Aquapath1NamespaceStore>(() => {
+export const createAquapathNamespaceStore =
+  (): StoreApi<AquapathNamespaceStore> => {
+    return create<AquapathNamespaceStore>(() => {
       return {
         state: null,
         defaultState: null,
@@ -276,16 +276,16 @@ export const createAquapath1NamespaceStore =
  * @param throttledUpdater Throttled updater for batching updates at 60 FPS
  * @returns A message handler function
  */
-export function aquapath1MessageHandler(
-  store: StoreApi<Aquapath1NamespaceStore>,
-  throttledUpdater: ThrottledStoreUpdater<Aquapath1NamespaceStore>,
+export function aquapathMessageHandler(
+  store: StoreApi<AquapathNamespaceStore>,
+  throttledUpdater: ThrottledStoreUpdater<AquapathNamespaceStore>,
 ): EventHandler {
   return (event: Event<any>) => {
     const eventName = event.name;
 
     // Helper function to update store through buffer
     const updateStore = (
-      updater: (state: Aquapath1NamespaceStore) => Aquapath1NamespaceStore,
+      updater: (state: AquapathNamespaceStore) => AquapathNamespaceStore,
     ) => {
       throttledUpdater.updateWith(updater);
     };
@@ -434,17 +434,17 @@ export function aquapath1MessageHandler(
 }
 
 /**
- * Create the Aquapath1 namespace implementation
+ * Create the Aquapath namespace implementation
  */
-const useAquapath1NamespaceImplementation =
-  createNamespaceHookImplementation<Aquapath1NamespaceStore>({
-    createStore: createAquapath1NamespaceStore,
-    createEventHandler: aquapath1MessageHandler,
+const useAquapathNamespaceImplementation =
+  createNamespaceHookImplementation<AquapathNamespaceStore>({
+    createStore: createAquapathNamespaceStore,
+    createEventHandler: aquapathMessageHandler,
   });
 
-export function useAquapath1Namespace(
+export function useAquapathNamespace(
   machine_identification_unique: MachineIdentificationUnique,
-): Aquapath1NamespaceStore {
+): AquapathNamespaceStore {
   // Generate namespace ID from validated machine ID (memoized to keep reference stable)
   const namespaceId = useMemo<NamespaceId>(
     () => ({
@@ -455,5 +455,5 @@ export function useAquapath1Namespace(
   );
 
   // Use the implementation with validated namespace ID
-  return useAquapath1NamespaceImplementation(namespaceId);
+  return useAquapathNamespaceImplementation(namespaceId);
 }

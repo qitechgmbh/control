@@ -1,17 +1,20 @@
 import { toastError } from "@/components/Toast";
 import { useStateOptimistic } from "@/lib/useStateOptimistic";
 import { MachineIdentificationUnique } from "@/machines/types";
-import { aquapath1 } from "@/machines/properties";
-import { aquapath1SerialRoute } from "@/routes/routes";
-import { Mode, StateEvent, useAquapath1Namespace } from "./aquapath1Namespace";
+import { Mode, StateEvent, useAquapathNamespace } from "./aquapathNamespace";
+import { AquapathVariant } from "./variants";
 import { useMachineMutate as useMachineMutation } from "@/client/useClient";
+import { useParams } from "@tanstack/react-router";
 
 import { useEffect, useMemo } from "react";
 import { produce } from "immer";
 import { z } from "zod";
 
-export function useAquapath1() {
-  const { serial: serialString } = aquapath1SerialRoute.useParams();
+export function useAquapath(variant: AquapathVariant) {
+  // Both aquapath routes are `<slug>/$serial`, so a non-strict lookup works for either.
+  const { serial: serialString = "" } = useParams({ strict: false });
+  const machineIdentificationOfVariant =
+    variant.properties.machine_identification;
 
   // Memoize the machine identification to keep it stable between renders
   const machineIdentification: MachineIdentificationUnique = useMemo(() => {
@@ -33,10 +36,10 @@ export function useAquapath1() {
     }
 
     return {
-      machine_identification: aquapath1.machine_identification,
+      machine_identification: machineIdentificationOfVariant,
       serial,
     };
-  }, [serialString]);
+  }, [serialString, machineIdentificationOfVariant]);
 
   // Get consolidated state and live values from namespace
   const {
@@ -68,7 +71,7 @@ export function useAquapath1() {
     right_heating_startup_wait_remaining,
     targetLeftTemperature,
     targetRightTemperature,
-  } = useAquapath1Namespace(machineIdentification);
+  } = useAquapathNamespace(machineIdentification);
 
   // Single optimistic state for all state management
   const stateOptimistic = useStateOptimistic<StateEvent>();
@@ -467,6 +470,8 @@ export function useAquapath1() {
   };
 
   return {
+    variant,
+
     // Consolidated state
     state: stateOptimistic.value?.data,
 
