@@ -13,6 +13,7 @@ export type Presets<T> = {
   get: () => Preset<T>[];
   createFromCurrentState: (name: string) => Preset<T>;
   updateFromCurrentState: (preset: Preset<T>) => Preset<T>;
+  replaceData: (preset: Preset<T>, data: T | undefined) => void;
   remove: (preset: Preset<T>) => void;
   defaultPreset?: Preset<T>;
   isLatest: (preset: Preset<T>) => boolean;
@@ -112,6 +113,16 @@ export function usePresets<T>({
     store.update(newPreset);
 
     return newPreset;
+  };
+
+  // Writes repaired data (e.g. defaults filled in for properties the preset
+  // lacked) without touching lastModified, so the preset keeps its place.
+  const replaceData = (preset: Preset<T>, data: T | undefined) => {
+    if (preset.id === undefined || store.getById(preset.id) === undefined) {
+      return;
+    }
+
+    store.update({ ...preset, data });
   };
 
   const getPresetsForMachine = (): Preset<T>[] =>
@@ -221,6 +232,7 @@ export function usePresets<T>({
     createFromCurrentState,
     remove: store.remove,
     updateFromCurrentState,
+    replaceData,
     defaultPreset,
     isLatest,
     isActive,

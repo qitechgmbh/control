@@ -44,11 +44,15 @@ export function PresetsPage<T>({
 
   // Properties the preset lacks (e.g. added in a newer version) are applied
   // with the machine defaults; the user confirmed this in the show dialog.
+  // The filled-in values are saved so the preset is complete from now on.
   const handleApplyPreset = (preset: Preset<T>) => {
-    applyPreset({
-      ...preset,
-      data: fillMissingProperties(preset.data, defaultState),
-    });
+    const data = fillMissingProperties(preset.data, defaultState);
+
+    if (missingPropertiesOf(preset).length > 0) {
+      presets.replaceData(preset, data);
+    }
+
+    applyPreset({ ...preset, data });
   };
 
   const handleOverwritePreset = (preset: Preset<T>) => {
