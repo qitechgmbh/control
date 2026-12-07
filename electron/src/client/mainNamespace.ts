@@ -19,7 +19,6 @@ import {
 } from "@/machines/types";
 import { useRef } from "react";
 import { rustEnum } from "@/lib/types";
-import { produce } from "immer"; // <-- Added Import for state updates
 import { toast } from "sonner";
 import { resolveEthercatDisconnectError } from "./ethercatDisconnectNotice";
 
@@ -276,24 +275,12 @@ export function mainMessageHandler(
             };
             const namespace_path = serializeNamespaceId(targetNamespaceId);
 
-            // Access your global socketio store state out of context
             const socketStoreState = useSocketioStore.getState();
-            const namespace = socketStoreState.namespaces[namespace_path];
-
-            if (namespace) {
+            if (socketStoreState.namespaces[namespace_path]) {
               console.log(
                 `Cleaning up removed machine namespace: ${namespace_path}`,
               );
-              useSocketioStore.setState(
-                produce((state) => {
-                  const ns = state.namespaces[namespace_path];
-                  if (ns) {
-                    ns.socket.disconnect();
-                    ns.throttledUpdater.destroy();
-                    delete state.namespaces[namespace_path];
-                  }
-                }),
-              );
+              socketStoreState.removeNamespace(targetNamespaceId);
             }
           });
         }
