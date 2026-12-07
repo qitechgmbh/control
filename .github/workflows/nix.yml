@@ -30,7 +30,7 @@ jobs:
             keep-outputs = true
 
       - &cachix
-        uses: cachix/cachix-action@v17
+        uses: cachix/cachix-action@v18
         with:
           name: qitech
           authToken: '${{ secrets.CACHIX_TOKEN }}'
@@ -57,7 +57,7 @@ jobs:
       - *checkout
       - *nix-install
 
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: qitech
           skipPush: true
