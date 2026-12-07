@@ -5,6 +5,7 @@ import { PresetShowDialog } from "./PresetShowDialog";
 import { Icon } from "../Icon";
 import { PresetPreviewEntries } from "./PresetPreviewTable";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { MissingProperty } from "@/lib/preset/missingProperties";
 
 type PresetCardMenu = {
   onOverwrite?: () => void;
@@ -70,6 +71,7 @@ export type PresetCardProps<T> = {
   isReadOnly?: boolean;
   hideDate?: boolean;
   isActive?: boolean;
+  missingProperties?: MissingProperty[];
 };
 
 export function PresetCard<T>({
@@ -82,6 +84,7 @@ export function PresetCard<T>({
   isReadOnly,
   hideDate,
   isActive,
+  missingProperties,
 }: PresetCardProps<T>) {
   return (
     <div className="flex flex-row items-center gap-4 rounded-3xl border border-gray-200 bg-white p-4 shadow">
@@ -89,6 +92,13 @@ export function PresetCard<T>({
         <div>
           <div className="flex flex-row gap-2 text-lg font-semibold">
             {isActive && <Icon name="lu:Check" className="text-green-500" />}
+            {missingProperties && missingProperties.length > 0 && (
+              <span
+                title={`Missing ${missingProperties.length} setting(s); defaults will be used`}
+              >
+                <Icon name="lu:TriangleAlert" className="text-red-500" />
+              </span>
+            )}
             <span title={preset.name} className="w-60 truncate">
               {preset.name}
             </span>
@@ -109,6 +119,7 @@ export function PresetCard<T>({
           onApply={onApply}
           previewEntries={previewEntries}
           hideDate={hideDate}
+          missingProperties={missingProperties}
         />
         {isReadOnly ? (
           <TouchButton variant="outline" icon="lu:Menu" disabled />

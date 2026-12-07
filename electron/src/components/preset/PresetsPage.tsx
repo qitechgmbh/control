@@ -10,6 +10,10 @@ import { JsonFileInput } from "../FileInput";
 import { ExportResultDialog } from "@/components/ExportResultDialog";
 import { saveFile } from "@/helpers/file_export_helpers";
 import { useExportDialog } from "@/hooks/useExportDialog";
+import {
+  fillMissingProperties,
+  findMissingProperties,
+} from "@/lib/preset/missingProperties";
 
 type PresetsPageProps<T> = UsePresetsParams<T> & {
   applyPreset: (preset: Preset<T>) => void;
@@ -34,6 +38,18 @@ export function PresetsPage<T>({
   });
 
   const { notifyResult, dialogProps } = useExportDialog();
+
+  const missingPropertiesOf = (preset: Preset<T>) =>
+    findMissingProperties(preset.data, currentState, defaultState);
+
+  // Properties the preset lacks (e.g. added in a newer version) are applied
+  // with the machine defaults; the user confirmed this in the show dialog.
+  const handleApplyPreset = (preset: Preset<T>) => {
+    applyPreset({
+      ...preset,
+      data: fillMissingProperties(preset.data, defaultState),
+    });
+  };
 
   const handleOverwritePreset = (preset: Preset<T>) => {
     const msg = `Are you sure you want to overwrite the preset "${preset.name}" with the current settings? This cannot be undone.`;
@@ -85,9 +101,10 @@ export function PresetsPage<T>({
               key={preset.id}
               preset={preset}
               onOverwrite={handleOverwritePreset}
-              onApply={applyPreset}
+              onApply={handleApplyPreset}
               onDelete={handleDeletePreset}
               onExport={isLatest ? undefined : handleExport}
+              missingProperties={missingPropertiesOf(preset)}
               previewEntries={previewEntries}
               isReadOnly={isLatest}
               isActive={presets.isActive(preset)}
@@ -98,7 +115,7 @@ export function PresetsPage<T>({
           <PresetCard
             preset={presets.defaultPreset}
             onOverwrite={handleOverwritePreset}
-            onApply={applyPreset}
+            onApply={handleApplyPreset}
             onDelete={handleDeletePreset}
             previewEntries={previewEntries}
             isReadOnly
