@@ -28,9 +28,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.104"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approx"
@@ -52,9 +52,9 @@ dependencies = [
 
 [[package]]
 name = "arc-swap"
-version = "1.9.2"
+version = "1.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c049c0be4daef0b145cb3555416b3b8ef5b7888a38aea1a3a155801fe7b0810b"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
  "rustversion",
 ]
@@ -1304,9 +1304,9 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "hash32 0.3.1",
  "serde_core",
@@ -2196,7 +2196,7 @@ dependencies = [
  "crc",
  "erased-serde",
  "euclid",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "postcard",
  "qitech_control_core",
  "qitech_framework",
@@ -2230,7 +2230,7 @@ dependencies = [
  "bitvec",
  "chrono",
  "crossbeam",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "postcard",
  "qitech_framework_core",
  "qitech_framework_hub",
@@ -2308,7 +2308,7 @@ dependencies = [
  "chrono",
  "crossbeam",
  "crossterm",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "indexmap",
  "postcard",
  "qitech_framework_core",
