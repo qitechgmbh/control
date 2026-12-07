@@ -62,7 +62,10 @@ in
       trusted-public-keys = [
         "qitech.cachix.org-1:l7UTb2FOVAEpRTGTUQTBBPis0JhXZGiANPDKBRbO8Vo="
       ];
-      experimental-features = "nix-command flakes";
+      experimental-features = [
+        "nix-command"
+        "flakes"
+      ];
       cores = 0; # Use all CPUs available to the build; the system.slice cpuset decides how many that is
       http-connections = 10;
       download-attempts = 15;
