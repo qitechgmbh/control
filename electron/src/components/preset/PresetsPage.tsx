@@ -39,14 +39,17 @@ export function PresetsPage<T>({
 
   const { notifyResult, dialogProps } = useExportDialog();
 
+  // Missing values are taken from the "Machine Defaults" preset.
+  const machineDefaults = presets.defaultPreset?.data;
+
   const missingPropertiesOf = (preset: Preset<T>) =>
-    findMissingProperties(preset.data, currentState, defaultState);
+    findMissingProperties(preset.data, currentState, machineDefaults);
 
   // Properties the preset lacks (e.g. added in a newer version) are applied
   // with the machine defaults; the user confirmed this in the show dialog.
   // The filled-in values are saved so the preset is complete from now on.
   const handleApplyPreset = (preset: Preset<T>) => {
-    const data = fillMissingProperties(preset.data, defaultState);
+    const data = fillMissingProperties(preset.data, machineDefaults);
 
     if (missingPropertiesOf(preset).length > 0) {
       presets.replaceData(preset, data);

@@ -65,7 +65,7 @@ export function PresetShowDialog<T>({
           <MissingPropertiesConfirm
             presetName={preset.name}
             missingProperties={missingProperties}
-            onCancel={() => setConfirmingMissing(false)}
+            onCancel={() => handleOpenChange(false)}
             onConfirm={apply}
           />
         ) : (

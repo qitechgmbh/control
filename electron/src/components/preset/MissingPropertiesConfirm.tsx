@@ -26,6 +26,11 @@ export function MissingPropertiesConfirm({
   onCancel,
   onConfirm,
 }: MissingPropertiesConfirmProps) {
+  // Without a known value there is nothing to apply or save.
+  const hasUnknownValues = missingProperties.some(
+    ({ defaultValue }) => defaultValue === undefined,
+  );
+
   return (
     <>
       <DialogHeader>
@@ -35,14 +40,15 @@ export function MissingPropertiesConfirm({
         </DialogTitle>
         <DialogDescription>
           The preset &quot;{presetName}&quot; was saved before these settings
-          existed. If you continue, they will be set to their default values.
+          existed. If you continue, they will be set to the values below and
+          written to the preset file, so the preset is complete from now on.
         </DialogDescription>
       </DialogHeader>
       <Separator />
 
       <div className="grid max-h-80 grid-cols-[65%_35%] gap-y-1 overflow-y-auto text-sm">
         <span className="font-semibold">Setting</span>
-        <span className="font-semibold">Default</span>
+        <span className="font-semibold">Value</span>
         {missingProperties.map(({ path, defaultValue }) => (
           <React.Fragment key={path.join(".")}>
             <span>{formatPropertyPath(path)}</span>
@@ -50,6 +56,13 @@ export function MissingPropertiesConfirm({
           </React.Fragment>
         ))}
       </div>
+
+      {hasUnknownValues && (
+        <div className="text-sm text-red-500">
+          &quot;Machine Defaults&quot; has no value for some of these settings,
+          so they cannot be filled in.
+        </div>
+      )}
 
       <Separator />
       <div className="flex flex-row gap-4">
@@ -65,8 +78,9 @@ export function MissingPropertiesConfirm({
           className="h-21 flex-1 flex-shrink-0"
           onClick={onConfirm}
           icon="lu:HardDriveDownload"
+          disabled={hasUnknownValues}
         >
-          Apply with Defaults
+          Save and Apply
         </TouchButton>
       </div>
     </>

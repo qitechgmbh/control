@@ -100,7 +100,7 @@ export const formatPropertyPath = (path: PropertyPath) =>
 
 export function formatDefaultValue(value: unknown): string {
   if (value === undefined) {
-    return "Machine fallback";
+    return "Unknown";
   }
   if (typeof value === "number") {
     return Number.isInteger(value) ? `${value}` : value.toFixed(2);
