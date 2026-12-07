@@ -11,6 +11,7 @@ use axum::response::Response as AxumResponse;
 use qitech_framework::MachineInstanceIdentification;
 use serde::Deserialize;
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::api::legacy::LegacyApiState;
 use crate::api::legacy::response_util::ResponseUtil;
@@ -71,28 +72,8 @@ pub async fn list(
     Json(body): Json<ListRequest>,
 ) -> AxumResponse {
     let identity = identity(body.machine_identification_unique);
-    let result = state
-        .db
-        .query(
-            "SELECT toString(id) AS id,
-                    toUnixTimestamp64Milli(timestamp) AS timestamp,
-                    name,
-                    color
-             FROM machine_markers
-             WHERE identity = ?
-             ORDER BY timestamp DESC
-             LIMIT ?",
-        )
-        .bind(identity)
-        .bind(MAX_MARKERS)
-        .fetch_all::<Marker>()
-        .await;
-
-    match result {
-        Ok(mut markers) => {
-            markers.reverse();
-            ResponseUtil::ok(markers)
-        }
+    match query_markers(&state.db, identity, MAX_MARKERS).await {
+        Ok(markers) => ResponseUtil::ok(markers),
         Err(e) => db_error("list", e),
     }
 }
@@ -118,39 +99,15 @@ pub async fn add(
     };
 
     let identity = identity(body.machine_identification_unique);
-
-    // Generate the id first so the response can carry it.
-    let id = match state
-        .db
-        .query("SELECT toString(generateUUIDv4())")
-        .fetch_one::<String>()
-        .await
-    {
-        Ok(id) => id,
-        Err(e) => return db_error("add", e),
+    let marker = Marker {
+        id: Uuid::new_v4().to_string(),
+        timestamp: body.timestamp,
+        name,
+        color,
     };
 
-    let result = state
-        .db
-        .query(
-            "INSERT INTO machine_markers (id, identity, timestamp, name, color)
-             SELECT toUUID(?), ?, fromUnixTimestamp64Milli(?), ?, ?",
-        )
-        .bind(&id)
-        .bind(identity)
-        .bind(body.timestamp)
-        .bind(&name)
-        .bind(&color)
-        .execute()
-        .await;
-
-    match result {
-        Ok(()) => ResponseUtil::ok(Marker {
-            id,
-            timestamp: body.timestamp,
-            name,
-            color,
-        }),
+    match insert_marker(&state.db, identity, &marker).await {
+        Ok(()) => ResponseUtil::ok(marker),
         Err(e) => db_error("add", e),
     }
 }
@@ -159,17 +116,11 @@ pub async fn remove(
     State(state): State<LegacyApiState>,
     Json(body): Json<RemoveRequest>,
 ) -> AxumResponse {
+    let Ok(id) = Uuid::parse_str(&body.id) else {
+        return ResponseUtil::error("invalid marker id");
+    };
     let identity = identity(body.machine_identification_unique);
-    let result = state
-        .db
-        // An unparsable id becomes the zero UUID, which matches nothing.
-        .query("DELETE FROM machine_markers WHERE identity = ? AND id = toUUIDOrZero(?)")
-        .bind(identity)
-        .bind(&body.id)
-        .execute()
-        .await;
-
-    match result {
+    match delete_marker(&state.db, identity, id).await {
         Ok(()) => ResponseUtil::ok(()),
         Err(e) => db_error("remove", e),
     }
@@ -180,15 +131,73 @@ pub async fn clear(
     Json(body): Json<ClearRequest>,
 ) -> AxumResponse {
     let identity = identity(body.machine_identification_unique);
-    let result = state
-        .db
-        .query("DELETE FROM machine_markers WHERE identity = ?")
-        .bind(identity)
-        .execute()
-        .await;
-
-    match result {
+    match delete_all_markers(&state.db, identity).await {
         Ok(()) => ResponseUtil::ok(()),
         Err(e) => db_error("clear", e),
     }
+}
+
+/// The newest `limit` markers of a machine, oldest first.
+async fn query_markers(
+    db: &clickhouse::Client,
+    identity: u64,
+    limit: u64,
+) -> Result<Vec<Marker>, clickhouse::error::Error> {
+    let mut markers = db
+        .query(
+            "SELECT toString(id) AS id,
+                    toUnixTimestamp64Milli(timestamp) AS timestamp,
+                    name,
+                    color
+             FROM machine_markers
+             WHERE identity = ?
+             ORDER BY timestamp DESC
+             LIMIT ?",
+        )
+        .bind(identity)
+        .bind(limit)
+        .fetch_all::<Marker>()
+        .await?;
+    markers.reverse();
+    Ok(markers)
+}
+
+async fn insert_marker(
+    db: &clickhouse::Client,
+    identity: u64,
+    marker: &Marker,
+) -> Result<(), clickhouse::error::Error> {
+    db.query(
+        "INSERT INTO machine_markers (id, identity, timestamp, name, color)
+         SELECT toUUID(?), ?, fromUnixTimestamp64Milli(?), ?, ?",
+    )
+    .bind(&marker.id)
+    .bind(identity)
+    .bind(marker.timestamp)
+    .bind(&marker.name)
+    .bind(&marker.color)
+    .execute()
+    .await
+}
+
+async fn delete_marker(
+    db: &clickhouse::Client,
+    identity: u64,
+    id: Uuid,
+) -> Result<(), clickhouse::error::Error> {
+    db.query("DELETE FROM machine_markers WHERE identity = ? AND id = toUUID(?)")
+        .bind(identity)
+        .bind(id.to_string())
+        .execute()
+        .await
+}
+
+async fn delete_all_markers(
+    db: &clickhouse::Client,
+    identity: u64,
+) -> Result<(), clickhouse::error::Error> {
+    db.query("DELETE FROM machine_markers WHERE identity = ?")
+        .bind(identity)
+        .execute()
+        .await
 }

@@ -25,8 +25,6 @@ use crate::api::legacy::types::LegacyMachineIdentificationUnique;
 const MAX_BUCKETS: i64 = 20_000;
 /// Upper bound on names per request.
 pub(super) const MAX_NAMES: usize = 64;
-/// Older config records fetched to find the value in effect at `from`.
-const TARGET_LOOKBACK_ROWS: u64 = 64;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -82,11 +80,12 @@ struct BucketRow {
     n: u64,
 }
 
+/// One point of a target step series.
 #[derive(Debug, Deserialize, clickhouse::Row)]
-struct ConfigRow {
+struct TargetRow {
     name: String,
     t: i64,
-    data: String,
+    v: f64,
 }
 
 pub async fn post(State(state): State<LegacyApiState>, Json(body): Json<Request>) -> AxumResponse {
@@ -101,18 +100,25 @@ pub async fn post(State(state): State<LegacyApiState>, Json(body): Json<Request>
     let span = body.to - body.from;
     let bucket_ms = cap_bucket(body.bucket_ms, span);
 
-    let (measurements, targets) = tokio::join!(
-        fetch_measurements(&state.db, identity, &body, bucket_ms),
+    let result = tokio::try_join!(
+        fetch_measurements(
+            &state.db,
+            identity,
+            &body.measurements,
+            body.from,
+            body.to,
+            bucket_ms
+        ),
         fetch_targets(&state.db, identity, &body.targets, body.from, body.to),
     );
 
-    match (measurements, targets) {
-        (Ok(measurements), Ok(targets)) => ResponseUtil::ok(Response {
+    match result {
+        Ok((measurements, targets)) => ResponseUtil::ok(Response {
             bucket_ms,
             measurements,
             targets,
         }),
-        (Err(e), _) | (_, Err(e)) => {
+        Err(e) => {
             tracing::error!(error = %e, "history query failed");
             ResponseUtil::error(&format!("history query failed: {e}"))
         }
@@ -147,10 +153,10 @@ fn projection_slot(bucket_ms: i64) -> Option<i64> {
         .find(|slot| bucket_ms >= *slot && bucket_ms % slot == 0)
 }
 
-/// Bucket query over a projection. Every expression must be spelled exactly as in the
+/// SQL of [`query_buckets_projection`]. Every expression must be spelled exactly as in the
 /// projection definition, otherwise ClickHouse silently falls back to the raw rows
 /// (`projection_query_matches_migration` guards this).
-fn projection_query(slot_ms: i64) -> String {
+fn projection_sql(slot_ms: i64) -> String {
     let slot = format!("intDiv(toUnixTimestamp64Milli(timestamp), {slot_ms})");
     let ok = "ifNull(isFinite(value), 0)";
     format!(
@@ -175,71 +181,29 @@ fn projection_query(slot_ms: i64) -> String {
 async fn fetch_measurements(
     db: &clickhouse::Client,
     identity: u64,
-    body: &Request,
+    names: &[String],
+    from: i64,
+    to: i64,
     bucket_ms: i64,
 ) -> Result<HashMap<String, BucketSeries>, clickhouse::error::Error> {
-    if body.measurements.is_empty() {
+    if names.is_empty() {
         return Ok(HashMap::new());
     }
 
     let rows = match projection_slot(bucket_ms) {
-        // Pre-aggregated slots: a 30 day range reads ~43k rows per series instead of ~83M.
-        // The range is widened to whole slots, at most one slot on each side.
         Some(slot_ms) => {
-            db.query(&projection_query(slot_ms))
-                .bind(&body.measurements)
-                .bind(identity)
-                .bind(&body.measurements)
-                .bind(body.from.div_euclid(slot_ms))
-                .bind((body.to + slot_ms - 1).div_euclid(slot_ms))
-                .bind(bucket_ms / slot_ms)
-                .fetch_all::<BucketRow>()
-                .await?
+            query_buckets_projection(db, identity, names, from, to, bucket_ms, slot_ms).await?
         }
-
-        // Reads only the (identity, name, timestamp) primary-key range, one pass, parallel GROUP BY.
-        None => {
-            db.query(
-                "SELECT
-                    indexOf(?, name)                                    AS idx,
-                    toInt64(avg(toUnixTimestamp64Milli(timestamp)))     AS t,
-                    avg(v)                                              AS v_avg,
-                    min(v)                                              AS v_min,
-                    max(v)                                              AS v_max,
-                    count()                                             AS n
-                FROM
-                (
-                    SELECT timestamp, name, assumeNotNull(value) AS v
-                    FROM machine_measurements
-                    WHERE identity = ?
-                      AND name IN ?
-                      AND timestamp >= fromUnixTimestamp64Milli(?)
-                      AND timestamp <  fromUnixTimestamp64Milli(?)
-                      AND value IS NOT NULL
-                      AND isFinite(assumeNotNull(value))
-                )
-                GROUP BY idx, intDiv(toUnixTimestamp64Milli(timestamp), ?) AS bucket
-                ORDER BY idx, bucket",
-            )
-            .bind(&body.measurements)
-            .bind(identity)
-            .bind(&body.measurements)
-            .bind(body.from)
-            .bind(body.to)
-            .bind(bucket_ms)
-            .fetch_all::<BucketRow>()
-            .await?
-        }
+        None => query_buckets_raw(db, identity, names, from, to, bucket_ms).await?,
     };
 
-    let mut out: HashMap<String, BucketSeries> = body
-        .measurements
+    let mut out: HashMap<String, BucketSeries> = names
         .iter()
         .map(|name| (name.clone(), BucketSeries::default()))
         .collect();
 
     for row in rows {
-        let Some(name) = body.measurements.get((row.idx as usize).wrapping_sub(1)) else {
+        let Some(name) = names.get((row.idx as usize).wrapping_sub(1)) else {
             continue;
         };
         let series = out.get_mut(name).expect("initialised above");
@@ -266,110 +230,157 @@ pub(super) async fn fetch_targets(
         return Ok(HashMap::new());
     }
 
-    // Config writes are rare, so reading every record in range is cheap. The lookback
-    // query fetches the most recent records before the range per name, newest first.
-    let (in_range, before) = tokio::join!(
-        db.query(
-            "SELECT CAST(name, 'String') AS name,
-                    toUnixTimestamp64Milli(timestamp) AS t,
-                    toJSONString(event_data) AS data
-             FROM machine_config_property_records
-             WHERE identity = ?
-               AND name IN ?
-               AND event_type IN ('Registered', 'Written')
-               AND timestamp >= fromUnixTimestamp64Milli(?)
-               AND timestamp <  fromUnixTimestamp64Milli(?)
-             ORDER BY timestamp",
-        )
-        .bind(identity)
-        .bind(targets)
-        .bind(from)
-        .bind(to)
-        .fetch_all::<ConfigRow>(),
-        db.query(
-            "SELECT CAST(name, 'String') AS name,
-                    toUnixTimestamp64Milli(timestamp) AS t,
-                    toJSONString(event_data) AS data
-             FROM machine_config_property_records
-             WHERE identity = ?
-               AND name IN ?
-               AND event_type IN ('Registered', 'Written')
-               AND timestamp < fromUnixTimestamp64Milli(?)
-             ORDER BY timestamp DESC
-             LIMIT ? BY name",
-        )
-        .bind(identity)
-        .bind(targets)
-        .bind(from)
-        .bind(TARGET_LOOKBACK_ROWS)
-        .fetch_all::<ConfigRow>(),
-    );
-    let (in_range, before) = (in_range?, before?);
-
     let mut out: HashMap<String, Series> = targets
         .iter()
         .map(|name| (name.clone(), Series::default()))
         .collect();
 
-    // Value in effect at `from`: the newest accepted record before the range.
-    for row in &before {
-        let Some(series) = out.get_mut(&row.name) else {
-            continue;
-        };
-        if !series.t.is_empty() {
-            continue;
+    for row in query_target_steps(db, identity, targets, from, to).await? {
+        if let Some(series) = out.get_mut(&row.name) {
+            series.t.push(row.t);
+            series.v.push(row.v);
         }
-        if let Some(value) = accepted_value(&row.data) {
-            series.t.push(from);
-            series.v.push(value);
-        }
-    }
-
-    for row in &in_range {
-        let Some(series) = out.get_mut(&row.name) else {
-            continue;
-        };
-        let Some(value) = accepted_value(&row.data) else {
-            continue;
-        };
-        // Skip records that do not change the value.
-        if series.v.last() == Some(&value) {
-            continue;
-        }
-        series.t.push(row.t);
-        series.v.push(value);
     }
 
     Ok(out)
 }
 
-/// Numeric value of a `Registered` (its default) or accepted `Written` config event.
-fn accepted_value(data: &str) -> Option<f64> {
-    let event: serde_json::Value = serde_json::from_str(data).ok()?;
-
-    let scalar = if let Some(registered) = event.get("Registered") {
-        registered.get("default")?
-    } else if let Some(written) = event.get("Written") {
-        written.get("outcome")?.get("Accepted")?;
-        written.get("value")?
-    } else {
-        return None;
-    };
-
-    scalar_to_f64(scalar)
+/// Mean, min and max per `bucket_ms` bucket from the pre-aggregated `slot_ms` projection.
+/// A 30 day range reads ~43k rows per series instead of ~83M. The range is widened to
+/// whole slots, at most one slot on each side.
+async fn query_buckets_projection(
+    db: &clickhouse::Client,
+    identity: u64,
+    names: &[String],
+    from: i64,
+    to: i64,
+    bucket_ms: i64,
+    slot_ms: i64,
+) -> Result<Vec<BucketRow>, clickhouse::error::Error> {
+    db.query(&projection_sql(slot_ms))
+        .bind(names)
+        .bind(identity)
+        .bind(names)
+        .bind(from.div_euclid(slot_ms))
+        .bind((to + slot_ms - 1).div_euclid(slot_ms))
+        .bind(bucket_ms / slot_ms)
+        .fetch_all::<BucketRow>()
+        .await
 }
 
-fn scalar_to_f64(scalar: &serde_json::Value) -> Option<f64> {
-    if let Some(v) = scalar.get("float") {
-        return v.as_f64();
-    }
-    if let Some(v) = scalar.get("integer") {
-        return v.as_f64();
-    }
-    if let Some(v) = scalar.get("boolean") {
-        return v.as_bool().map(|b| if b { 1.0 } else { 0.0 });
-    }
-    None
+/// Mean, min and max per `bucket_ms` bucket from the raw rows. Reads only the
+/// (identity, name, timestamp) primary-key range, one pass, parallel GROUP BY.
+async fn query_buckets_raw(
+    db: &clickhouse::Client,
+    identity: u64,
+    names: &[String],
+    from: i64,
+    to: i64,
+    bucket_ms: i64,
+) -> Result<Vec<BucketRow>, clickhouse::error::Error> {
+    db.query(
+        "SELECT
+            indexOf(?, name)                                    AS idx,
+            toInt64(avg(toUnixTimestamp64Milli(timestamp)))     AS t,
+            avg(v)                                              AS v_avg,
+            min(v)                                              AS v_min,
+            max(v)                                              AS v_max,
+            count()                                             AS n
+        FROM
+        (
+            SELECT timestamp, name, assumeNotNull(value) AS v
+            FROM machine_measurements
+            WHERE identity = ?
+              AND name IN ?
+              AND timestamp >= fromUnixTimestamp64Milli(?)
+              AND timestamp <  fromUnixTimestamp64Milli(?)
+              AND value IS NOT NULL
+              AND isFinite(assumeNotNull(value))
+        )
+        GROUP BY idx, intDiv(toUnixTimestamp64Milli(timestamp), ?) AS bucket
+        ORDER BY idx, bucket",
+    )
+    .bind(names)
+    .bind(identity)
+    .bind(names)
+    .bind(from)
+    .bind(to)
+    .bind(bucket_ms)
+    .fetch_all::<BucketRow>()
+    .await
+}
+
+/// SQL of [`query_target_steps`].
+///
+/// `accepted` holds every record before `to` that set a value: a `Registered` (its default)
+/// or a `Written` the machine accepted (`outcome.Accepted.changed` exists only then). The
+/// scalar is `{"float": x}`, `{"integer": x}` or `{"boolean": x}`.
+///
+/// The step series is the newest value before `from` (placed at `from`), followed by the
+/// records in `[from, to)`, keeping only those that change the value. `src` orders the
+/// value at `from` before a record at exactly `from`.
+const TARGET_STEPS_SQL: &str = "
+    WITH accepted AS (
+        SELECT CAST(name, 'String') AS name, timestamp, assumeNotNull(value) AS v
+        FROM (
+            SELECT name, timestamp, coalesce(
+                event_data.Registered.default.float.:Float64,
+                toFloat64(event_data.Registered.default.integer.:Int64),
+                toFloat64(event_data.Registered.default.boolean.:Bool),
+                event_data.Written.value.float.:Float64,
+                toFloat64(event_data.Written.value.integer.:Int64),
+                toFloat64(event_data.Written.value.boolean.:Bool)
+            ) AS value
+            FROM machine_config_property_records
+            WHERE identity = ?
+              AND name IN ?
+              AND timestamp < fromUnixTimestamp64Milli(?)
+              AND (event_type = 'Registered'
+                   OR (event_type = 'Written'
+                       AND event_data.Written.outcome.Accepted.changed IS NOT NULL))
+        )
+        WHERE value IS NOT NULL
+    )
+    SELECT name, t, v
+    FROM (
+        SELECT name, t, v,
+               lagInFrame(toNullable(v)) OVER (
+                   PARTITION BY name ORDER BY t, src
+                   ROWS BETWEEN 1 PRECEDING AND CURRENT ROW
+               ) AS prev
+        FROM (
+            SELECT name, toInt64(?) AS t, 0 AS src, argMax(v, timestamp) AS v
+            FROM accepted
+            WHERE timestamp < fromUnixTimestamp64Milli(?)
+            GROUP BY name
+
+            UNION ALL
+
+            SELECT name, toUnixTimestamp64Milli(timestamp) AS t, 1 AS src, v
+            FROM accepted
+            WHERE timestamp >= fromUnixTimestamp64Milli(?)
+        )
+    )
+    WHERE prev IS NULL OR v != prev
+    ORDER BY name, t";
+
+/// Step series of the accepted values of `names` over `[from, to)`, ordered by name and time.
+async fn query_target_steps(
+    db: &clickhouse::Client,
+    identity: u64,
+    names: &[String],
+    from: i64,
+    to: i64,
+) -> Result<Vec<TargetRow>, clickhouse::error::Error> {
+    db.query(TARGET_STEPS_SQL)
+        .bind(identity)
+        .bind(names)
+        .bind(to)
+        .bind(from)
+        .bind(from)
+        .bind(from)
+        .fetch_all::<TargetRow>()
+        .await
 }
 
 #[cfg(test)]
@@ -406,7 +417,7 @@ mod tests {
         let mut fields = vec!["idx", "n", "t", "v_avg", "v_max", "v_min"];
         fields.sort();
         for slot_ms in PROJECTION_SLOTS_MS {
-            assert_eq!(output_columns(&projection_query(slot_ms)), fields);
+            assert_eq!(output_columns(&projection_sql(slot_ms)), fields);
         }
     }
 
@@ -432,7 +443,7 @@ mod tests {
         let upgrade =
             include_str!("../../../../migrations/upgrade_machine_measurements_projections.sql");
         for slot_ms in PROJECTION_SLOTS_MS {
-            let query = projection_query(slot_ms);
+            let query = projection_sql(slot_ms);
             let slot = format!("intDiv(toUnixTimestamp64Milli(timestamp), {slot_ms})");
             for expr in [
                 slot.clone(),
@@ -447,35 +458,5 @@ mod tests {
                 assert!(upgrade.contains(&expr), "upgrade migration lacks {expr}");
             }
         }
-    }
-
-    #[test]
-    fn accepted_value_reads_registered_default() {
-        let data = r#"{"Registered":{"default":{"float":12.5},"capability":"ReadWrite","constraints":{}}}"#;
-        assert_eq!(accepted_value(data), Some(12.5));
-    }
-
-    #[test]
-    fn accepted_value_reads_accepted_write() {
-        let data = r#"{"Written":{"value":{"float":200.0},"origin":"Api","outcome":{"Accepted":{"changed":true}}}}"#;
-        assert_eq!(accepted_value(data), Some(200.0));
-    }
-
-    #[test]
-    fn accepted_value_ignores_rejected_write() {
-        let data = r#"{"Written":{"value":{"float":999.0},"origin":"Api","outcome":{"Rejected":{"OutOfRange":null}}}}"#;
-        assert_eq!(accepted_value(data), None);
-    }
-
-    #[test]
-    fn accepted_value_reads_integer_and_bool() {
-        assert_eq!(
-            accepted_value(r#"{"Registered":{"default":{"integer":3}}}"#),
-            Some(3.0)
-        );
-        assert_eq!(
-            accepted_value(r#"{"Registered":{"default":{"boolean":true}}}"#),
-            Some(1.0)
-        );
     }
 }

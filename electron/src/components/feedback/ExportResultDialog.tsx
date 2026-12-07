@@ -33,6 +33,7 @@ export function ExportResultDialog({
   onEject,
 }: ExportResultDialogProps) {
   if (!result) return null;
+  const isMultiFile = (result.filePaths?.length ?? 0) > 1;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -46,21 +47,21 @@ export function ExportResultDialog({
             {result.success ? "Export Complete" : "Export Failed"}
           </DialogTitle>
           <DialogDescription className="whitespace-pre-line">
-            {result.filePaths && result.filePaths.length > 1
+            {isMultiFile
               ? "Saved:"
               : result.success
                 ? `Saved to ${result.filePath}`
                 : result.error}
           </DialogDescription>
         </DialogHeader>
-        {result.filePaths && result.filePaths.length > 1 && (
+        {isMultiFile && (
           <ul className="list-disc pl-5 text-sm break-all text-gray-700">
             {result.filePaths.map((path) => (
               <li key={path}>{path}</li>
             ))}
           </ul>
         )}
-        {result.filePaths && result.filePaths.length > 1 && !result.success && (
+        {isMultiFile && !result.success && (
           <p className="text-sm whitespace-pre-line text-red-600">
             {result.error}
           </p>
