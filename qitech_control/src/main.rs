@@ -1,4 +1,5 @@
 mod api;
+mod logging;
 mod machines;
 mod modbus;
 mod transmission;
@@ -85,10 +86,7 @@ pub async fn main() -> anyhow::Result<()> {
 
         // HUB config
         _ => {
-            tracing_subscriber::fmt()
-                .with_target(false)
-                .with_ansi(false)
-                .init();
+            logging::init();
 
             // channel so rest api can notify the socketio handler when a request is send
             // so we can send a state event for the frontend.

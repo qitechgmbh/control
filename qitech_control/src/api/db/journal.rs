@@ -3,8 +3,8 @@
 //!
 //! Follows `journalctl --output=json`. After a restart it resumes after the newest stored
 //! cursor; the first run imports what the journal still holds of the last 30 days. A
-//! source writing more than `MAX_LINES_PER_SECOND` lines in one second (an error loop)
-//! gets the rest of that second replaced by one summary line, so it cannot flood the
+//! source may write a burst of `BURST_LINES` (a boot), then `LINES_PER_SECOND`; what an
+//! error loop writes beyond that is replaced by summary lines, so it cannot flood the
 //! database.
 
 use std::collections::HashMap;
@@ -23,12 +23,14 @@ use super::Writer;
 use super::tables::system_journal::Row;
 use super::tables::system_journal::TABLE_NAME;
 
-/// Lines per source and second that are stored; the rest becomes one summary line.
-const MAX_LINES_PER_SECOND: u32 = 200;
+/// Lines a source may write at once before the rate limit applies.
+const BURST_LINES: f64 = 5_000.0;
+/// Lines per source and second stored after a burst; the rest becomes summary lines.
+const LINES_PER_SECOND: f64 = 200.0;
 /// How far back the very first run imports.
 const FIRST_IMPORT_SINCE: &str = "-30d";
 const RESTART_DELAY: Duration = Duration::from_secs(10);
-/// How often buffered rows are flushed and finished rate-limit windows summarised.
+/// How often buffered rows are flushed and dropped lines summarised.
 const FLUSH_INTERVAL: Duration = Duration::from_millis(2_500);
 
 /// Starts recording the journal in the background. Call after the migrations ran.
@@ -154,7 +156,7 @@ async fn follow(
                 writer.commit().await;
             }
             _ = flush.tick() => {
-                for row in limiter.finished_windows(Utc::now().timestamp()) {
+                for row in limiter.summaries(Utc::now().timestamp_micros()) {
                     writer.write(&row).await;
                 }
                 writer.commit().await;
@@ -205,75 +207,82 @@ fn field_text(value: &Value) -> Option<String> {
     }
 }
 
-/// Caps the lines per source and second (by the entry's own time, so the first import
-/// is limited the same way).
+/// Caps the lines per source with a token bucket: up to `BURST_LINES` at once (a boot
+/// writes hundreds of kernel lines in one second), then `LINES_PER_SECOND`. Time is the
+/// entry's own, so the first import is limited the same way as live lines.
 #[derive(Default)]
 struct RateLimiter {
-    windows: HashMap<String, Window>,
+    buckets: HashMap<String, Bucket>,
 }
 
-struct Window {
-    /// Unix second the window counts.
-    second: i64,
-    lines: u32,
+struct Bucket {
+    /// Lines the source may still write right now.
+    tokens: f64,
+    /// Unix µs up to which `tokens` is refilled.
+    at: i64,
     dropped: u64,
     /// The last dropped entry; its time and cursor go into the summary line.
     last_dropped: Option<Row>,
 }
 
 impl RateLimiter {
-    /// The rows to store for `row`: itself while under the limit, plus the summary of
-    /// the source's previous second if that dropped lines.
+    /// The rows to store for `row`: itself if the source has tokens left, after the
+    /// summary of the lines it dropped before.
     fn admit(&mut self, row: Row) -> Vec<Row> {
-        let second = row.timestamp.timestamp();
-        let source = source_of(&row);
-        let window = self.windows.entry(source).or_insert(Window {
-            second,
-            lines: 0,
-            dropped: 0,
-            last_dropped: None,
-        });
-
-        let mut out = Vec::new();
-        if window.second != second {
-            out.extend(window.summary());
-            *window = Window {
-                second,
-                lines: 0,
+        let now = row.timestamp.timestamp_micros();
+        let bucket = self
+            .buckets
+            .entry(source_of(&row))
+            .or_insert_with(|| Bucket {
+                tokens: BURST_LINES,
+                at: now,
                 dropped: 0,
                 last_dropped: None,
-            };
-        }
-        if window.lines < MAX_LINES_PER_SECOND {
-            window.lines += 1;
+            });
+        bucket.refill(now);
+
+        let mut out = Vec::new();
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            out.extend(bucket.summary());
             out.push(row);
         } else {
-            window.dropped += 1;
-            window.last_dropped = Some(row);
+            bucket.dropped += 1;
+            bucket.last_dropped = Some(row);
         }
         out
     }
 
-    /// Summaries of the windows that ended before `now` (Unix s), which are forgotten.
-    fn finished_windows(&mut self, now: i64) -> Vec<Row> {
+    /// Summaries of every source that dropped lines since the last call, so a source
+    /// that floods without pause still shows up. Forgets sources that were quiet long
+    /// enough before `now` (Unix µs) to have a full bucket again.
+    fn summaries(&mut self, now: i64) -> Vec<Row> {
         let mut out = Vec::new();
-        self.windows.retain(|_, window| {
-            if window.second >= now {
-                return true;
-            }
-            out.extend(window.summary());
-            false
+        self.buckets.retain(|_, bucket| {
+            out.extend(bucket.summary());
+            let full_at =
+                bucket.at + ((BURST_LINES - bucket.tokens) / LINES_PER_SECOND * 1e6) as i64;
+            full_at > now
         });
         out
     }
 }
 
-impl Window {
+impl Bucket {
+    fn refill(&mut self, now: i64) {
+        if now <= self.at {
+            return;
+        }
+        let seconds = (now - self.at) as f64 / 1e6;
+        self.tokens = (self.tokens + seconds * LINES_PER_SECOND).min(BURST_LINES);
+        self.at = now;
+    }
+
     fn summary(&mut self) -> Option<Row> {
         let mut row = self.last_dropped.take()?;
         row.message = format!(
-            "[{} more lines from {} in this second not stored: more than {MAX_LINES_PER_SECOND} per second]",
-            self.dropped,
+            "[{} lines from {} not stored: more than {LINES_PER_SECOND} per second after a burst of {BURST_LINES}]",
+            std::mem::take(&mut self.dropped),
             source_of(&row),
         );
         Some(row)
@@ -334,23 +343,71 @@ mod tests {
         }
     }
 
-    #[test]
-    fn caps_a_flooding_source_and_summarises_it() {
-        let mut limiter = RateLimiter::default();
-        let stored: usize = (0..MAX_LINES_PER_SECOND + 50)
-            .map(|n| limiter.admit(row(100, n)).len())
-            .sum();
-        assert_eq!(stored, MAX_LINES_PER_SECOND as usize);
+    /// Lines stored of `count` lines `spacing_us` apart, starting at second 100.
+    fn stored(limiter: &mut RateLimiter, count: u32, spacing_us: i64) -> usize {
+        (0..count)
+            .map(|n| {
+                let mut r = row(100, 0);
+                r.timestamp += chrono::Duration::microseconds(n as i64 * spacing_us);
+                r.cursor = format!("c{n}");
+                limiter
+                    .admit(r)
+                    .into_iter()
+                    .filter(|r| !r.message.starts_with('['))
+                    .count()
+            })
+            .sum()
+    }
 
-        // the next second brings the summary of the previous one, then the line itself
-        let next = limiter.admit(row(101, 0));
-        assert_eq!(next.len(), 2);
-        assert!(next[0].message.starts_with("[50 more lines from spam"));
-        assert_eq!(
-            next[0].cursor,
-            format!("c100-{}", MAX_LINES_PER_SECOND + 49)
+    #[test]
+    fn a_boot_burst_is_stored_whole() {
+        // ~700 kernel lines within one second, like the panel's boot
+        let mut limiter = RateLimiter::default();
+        assert_eq!(stored(&mut limiter, 700, 1_000), 700);
+        assert!(limiter.summaries(i64::MAX).is_empty());
+    }
+
+    #[test]
+    fn an_endless_loop_is_capped_after_the_burst() {
+        // 1000 lines per second for 60 s: the burst, then 200 per second
+        let mut limiter = RateLimiter::default();
+        let kept = stored(&mut limiter, 60_000, 1_000);
+        let expected = BURST_LINES + 60.0 * LINES_PER_SECOND;
+        assert!(
+            (kept as f64 - expected).abs() <= 2.0,
+            "kept {kept}, expected {expected}"
         );
-        assert_eq!(next[1].message, "line 0");
+
+        let summary = limiter.summaries(0);
+        assert_eq!(summary.len(), 1);
+        assert!(
+            summary[0].message.starts_with("[") && summary[0].message.contains("from spam"),
+            "{}",
+            summary[0].message
+        );
+        // the summary carries the last dropped line's cursor (one of the last few, as
+        // every fifth line is stored), so a resume skips what it covers
+        let n: u32 = summary[0].cursor[1..].parse().unwrap();
+        assert!(n > 59_990, "{n}");
+        // reported once
+        assert!(limiter.summaries(0).is_empty());
+    }
+
+    #[test]
+    fn drops_are_summarised_before_the_next_stored_line() {
+        let mut limiter = RateLimiter::default();
+        stored(&mut limiter, BURST_LINES as u32 + 10, 0);
+        // a second later the source has tokens again
+        let mut later = row(101, 0);
+        later.message = "back".to_string();
+        let out = limiter.admit(later);
+        assert_eq!(out.len(), 2);
+        assert!(
+            out[0].message.starts_with("[10 lines from spam"),
+            "{}",
+            out[0].message
+        );
+        assert_eq!(out[1].message, "back");
     }
 
     /// Against a real ClickHouse, see `crate::test_db`.
@@ -386,13 +443,14 @@ mod tests {
     }
 
     #[test]
-    fn finished_windows_are_summarised_once() {
+    fn quiet_sources_are_forgotten_once_their_bucket_is_full() {
         let mut limiter = RateLimiter::default();
-        for n in 0..MAX_LINES_PER_SECOND + 1 {
-            limiter.admit(row(100, n));
-        }
-        assert!(limiter.finished_windows(100).is_empty());
-        assert_eq!(limiter.finished_windows(101).len(), 1);
-        assert!(limiter.finished_windows(102).is_empty());
+        stored(&mut limiter, 1_000, 0);
+        let at = 100 * 1_000_000;
+        // 1000 tokens used: full again after 5 s
+        limiter.summaries(at + 4_000_000);
+        assert_eq!(limiter.buckets.len(), 1);
+        limiter.summaries(at + 6_000_000);
+        assert!(limiter.buckets.is_empty());
     }
 }
