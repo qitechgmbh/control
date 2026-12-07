@@ -97,7 +97,7 @@ jobs:
       - *checkout
 
       - &nix-install
-        uses: nixbuild/nix-quick-install-action@v35
+        uses: nixbuild/nix-quick-install-action@v36
 
       - name: Install cyclonedx
         run: nix profile add nixpkgs#rustc nixpkgs#cargo nixpkgs#cargo-cyclonedx nixpkgs#cyclonedx-cli
