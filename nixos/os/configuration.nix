@@ -101,6 +101,12 @@ in
   # ... but do not interfere with ethercat
   networking.networkmanager.unmanaged = [ "type:ethernet" ];
 
+  # USB Wi-Fi dongles (for displays that ship without a network card)
+  # Firmware for Realtek/Intel/MediaTek Wi-Fi and Bluetooth (e.g. rtw89 RTL8851BU)
+  hardware.enableRedistributableFirmware = true;
+  # Switch dongles that enumerate as a "driver CD" into Wi-Fi mode
+  hardware.usb-modeswitch.enable = true;
+
   # Enable the X11 windowing system.
   services.displayManager.gdm = {
     enable = true;
