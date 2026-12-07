@@ -11,3 +11,4 @@ pub use server::Server;
 
 mod db;
 pub use db::ClickhouseWriter;
+pub use db::journal;

@@ -98,6 +98,8 @@ in
         Slice = "rt.slice";
         User = cfg.user;
         Group = cfg.group;
+        # read the whole system journal, which the server copies into ClickHouse
+        SupplementaryGroups = [ "systemd-journal" ];
         ExecStart = "${cfg.package}/bin/qitech_control";
         Restart = "always";
         RestartSec = "10s";

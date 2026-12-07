@@ -23,8 +23,8 @@ use crate::api::legacy::types::LegacyMachineIdentificationUnique;
 
 /// Upper bound on buckets per series, whatever the client asks for.
 const MAX_BUCKETS: i64 = 20_000;
-/// Upper bound on names per request.
-pub(super) const MAX_NAMES: usize = 64;
+/// Upper bound on names per request (a whole-machine export sends every path).
+pub(super) const MAX_NAMES: usize = 256;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -310,34 +310,40 @@ async fn query_buckets_raw(
     .await
 }
 
+/// Numeric value of a `machine_config_property_records` row: the default of a `Registered`
+/// or the value of a `Written`, NULL for non-numeric values. The scalar is
+/// `{"float": x}`, `{"integer": x}` or `{"boolean": x}`.
+pub(super) const CONFIG_VALUE_SQL: &str = "coalesce(
+    event_data.Registered.default.float.:Float64,
+    toFloat64(event_data.Registered.default.integer.:Int64),
+    toFloat64(event_data.Registered.default.boolean.:Bool),
+    event_data.Written.value.float.:Float64,
+    toFloat64(event_data.Written.value.integer.:Int64),
+    toFloat64(event_data.Written.value.boolean.:Bool))";
+
+/// Rows of `machine_config_property_records` that set a value: a `Registered` (its default)
+/// or a `Written` the machine accepted (`outcome.Accepted.changed` exists only then).
+pub(super) const CONFIG_ACCEPTED_SQL: &str = "(event_type = 'Registered'
+    OR (event_type = 'Written' AND event_data.Written.outcome.Accepted.changed IS NOT NULL))";
+
 /// SQL of [`query_target_steps`].
 ///
-/// `accepted` holds every record before `to` that set a value: a `Registered` (its default)
-/// or a `Written` the machine accepted (`outcome.Accepted.changed` exists only then). The
-/// scalar is `{"float": x}`, `{"integer": x}` or `{"boolean": x}`.
-///
-/// The step series is the newest value before `from` (placed at `from`), followed by the
-/// records in `[from, to)`, keeping only those that change the value. `src` orders the
-/// value at `from` before a record at exactly `from`.
-const TARGET_STEPS_SQL: &str = "
+/// `accepted` holds every accepted numeric value before `to`. The step series is the newest
+/// value before `from` (placed at `from`), followed by the records in `[from, to)`, keeping
+/// only those that change the value. `src` orders the value at `from` before a record at
+/// exactly `from`.
+fn target_steps_sql() -> String {
+    format!(
+        "
     WITH accepted AS (
         SELECT CAST(name, 'String') AS name, timestamp, assumeNotNull(value) AS v
         FROM (
-            SELECT name, timestamp, coalesce(
-                event_data.Registered.default.float.:Float64,
-                toFloat64(event_data.Registered.default.integer.:Int64),
-                toFloat64(event_data.Registered.default.boolean.:Bool),
-                event_data.Written.value.float.:Float64,
-                toFloat64(event_data.Written.value.integer.:Int64),
-                toFloat64(event_data.Written.value.boolean.:Bool)
-            ) AS value
+            SELECT name, timestamp, {CONFIG_VALUE_SQL} AS value
             FROM machine_config_property_records
             WHERE identity = ?
               AND name IN ?
               AND timestamp < fromUnixTimestamp64Milli(?)
-              AND (event_type = 'Registered'
-                   OR (event_type = 'Written'
-                       AND event_data.Written.outcome.Accepted.changed IS NOT NULL))
+              AND {CONFIG_ACCEPTED_SQL}
         )
         WHERE value IS NOT NULL
     )
@@ -362,7 +368,9 @@ const TARGET_STEPS_SQL: &str = "
         )
     )
     WHERE prev IS NULL OR v != prev
-    ORDER BY name, t";
+    ORDER BY name, t"
+    )
+}
 
 /// Step series of the accepted values of `names` over `[from, to)`, ordered by name and time.
 async fn query_target_steps(
@@ -372,7 +380,7 @@ async fn query_target_steps(
     from: i64,
     to: i64,
 ) -> Result<Vec<TargetRow>, clickhouse::error::Error> {
-    db.query(TARGET_STEPS_SQL)
+    db.query(&target_steps_sql())
         .bind(identity)
         .bind(names)
         .bind(to)

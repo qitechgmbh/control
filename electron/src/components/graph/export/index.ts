@@ -7,3 +7,7 @@ export {
   type ExportOptions,
   type GraphExportSource,
 } from "./historyExport";
+export {
+  runDatabaseExport,
+  type DatabaseExportOptions,
+} from "./databaseExport";

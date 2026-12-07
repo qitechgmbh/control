@@ -1,61 +1,36 @@
-//! `POST /api/v1/machine/history/export`: measurement history of a time range as one
-//! wide table (CSV or Parquet), streamed from ClickHouse straight into the response.
+//! `POST /api/v1/machine/history/export`: one machine's measurement history of a time
+//! range as one wide table (CSV or Parquet).
 //!
 //! One row per sample time (measurements of one runtime tick share a timestamp) or, with
 //! `bucket_ms`, one row per epoch-aligned bucket with mean, min and max per measurement.
 //! Targets (config properties) become step columns: the accepted value in effect at the
-//! row's time. ClickHouse formats the output itself, so the server never holds the table
-//! in memory, whatever the range.
+//! row's time.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use axum::Json;
-use axum::body::Body;
-use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::Response;
-use axum::http::StatusCode;
-use axum::http::header;
 use axum::response::Response as AxumResponse;
-use clickhouse::query::BytesCursor;
 use clickhouse::query::Query;
 use clickhouse::sql::Identifier;
 use qitech_framework::MachineInstanceIdentification;
 use serde::Deserialize;
 
-use super::history::MAX_NAMES;
-use super::history::Series;
-use super::history::fetch_targets;
+use super::Format;
+use super::check_range;
+use super::export_error;
+use super::stream_response;
+use super::timezone;
 use crate::api::legacy::LegacyApiState;
 use crate::api::legacy::response_util::ResponseUtil;
 use crate::api::legacy::types::LegacyMachineIdentificationUnique;
+use crate::api::legacy::v1::history::MAX_NAMES;
+use crate::api::legacy::v1::history::Series;
+use crate::api::legacy::v1::history::fetch_targets;
 
 /// Smallest bucket width accepted (finer than the runtime tick makes no sense).
 const MIN_BUCKET_MS: i64 = 10;
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    Csv,
-    Parquet,
-}
-
-impl Format {
-    fn clickhouse_format(self) -> &'static str {
-        match self {
-            Format::Csv => "CSVWithNames",
-            Format::Parquet => "Parquet",
-        }
-    }
-
-    fn content_type(self) -> &'static str {
-        match self {
-            Format::Csv => "text/csv; charset=utf-8",
-            Format::Parquet => "application/vnd.apache.parquet",
-        }
-    }
-}
 
 /// One exported column: a measurement or config path and its column header.
 #[derive(Debug, Deserialize)]
@@ -108,33 +83,12 @@ pub async fn post(State(state): State<LegacyApiState>, Json(body): Json<Request>
 
     let bucket_ms = bucket_width(&body);
     let labels = column_labels(&body, bucket_ms);
-    let query = export_sql(&body, identity, bucket_ms, &steps, &labels)
-        .into_query(&state.db)
-        // Empty CSV cells instead of `\N`, which spreadsheets show literally.
-        .with_setting("format_csv_null_representation", "");
-
-    let mut cursor = match query.fetch_bytes(body.format.clickhouse_format()) {
-        Ok(cursor) => cursor,
-        Err(e) => return export_error(e),
-    };
-    // Read the first chunk before answering, so a bad query (unknown time zone, …) is
-    // still reported as an error instead of a truncated file.
-    let first = match cursor.next().await {
-        Ok(first) => first,
-        Err(e) => return export_error(e),
-    };
-
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, body.format.content_type())
-        .body(stream_body(cursor, first))
-        .unwrap()
+    let query = export_sql(&body, identity, bucket_ms, &steps, &labels).into_query(&state.db);
+    stream_response(query, body.format).await
 }
 
 fn validate(body: &Request) -> Result<(), &'static str> {
-    if body.to <= body.from {
-        return Err("`to` must be greater than `from`");
-    }
+    check_range(body.from, body.to)?;
     if body.measurements.is_empty() {
         return Err("no measurements requested");
     }
@@ -157,11 +111,6 @@ fn bucket_width(body: &Request) -> Option<i64> {
     body.bucket_ms
         .filter(|b| *b > 0)
         .map(|b| b.max(MIN_BUCKET_MS))
-}
-
-fn export_error(e: clickhouse::error::Error) -> AxumResponse {
-    tracing::error!(error = %e, "history export query failed");
-    ResponseUtil::error(&format!("history export failed: {e}"))
 }
 
 /// One `?` argument of an [`ExportSql`].
@@ -225,7 +174,7 @@ fn export_sql<'a>(
     sql.push(
         "SELECT toTimeZone(t_key, ?) AS ?, toUnixTimestamp64Milli(t_key) AS ?",
         [
-            Arg::Str(body.timezone.as_deref().unwrap_or("UTC")),
+            Arg::Str(timezone(&body.timezone)),
             Arg::Ident(&labels.time),
             Arg::Ident(&labels.unix_ms),
         ],
@@ -297,26 +246,6 @@ fn export_sql<'a>(
     }
 
     sql
-}
-
-/// Streams the ClickHouse output, starting with the already read `first` chunk.
-fn stream_body(cursor: BytesCursor, first: Option<Bytes>) -> Body {
-    let stream =
-        futures_util::stream::unfold((Some(cursor), first), |(cursor, pending)| async move {
-            if let Some(chunk) = pending {
-                return Some((Ok(chunk), (cursor, None)));
-            }
-            let mut cursor = cursor?;
-            match cursor.next().await {
-                Ok(Some(chunk)) => Some((Ok(chunk), (Some(cursor), None))),
-                Ok(None) => None,
-                Err(e) => {
-                    tracing::error!(error = %e, "history export: stream failed");
-                    Some((Err(std::io::Error::other(e.to_string())), (None, None)))
-                }
-            }
-        });
-    Body::from_stream(stream)
 }
 
 struct Labels {

@@ -33,7 +33,8 @@ export function ExportResultDialog({
   onEject,
 }: ExportResultDialogProps) {
   if (!result) return null;
-  const isMultiFile = (result.filePaths?.length ?? 0) > 1;
+  const filePaths = result.filePaths ?? [];
+  const isMultiFile = filePaths.length > 1;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -56,7 +57,7 @@ export function ExportResultDialog({
         </DialogHeader>
         {isMultiFile && (
           <ul className="list-disc pl-5 text-sm break-all text-gray-700">
-            {result.filePaths.map((path) => (
+            {filePaths.map((path) => (
               <li key={path}>{path}</li>
             ))}
           </ul>

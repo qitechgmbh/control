@@ -8,6 +8,7 @@ use qitech_framework::RuntimeReport;
 use qitech_framework_hub::Listener;
 use tokio::sync::mpsc;
 
+pub mod journal;
 mod tables;
 
 pub struct ClickhouseWriter {

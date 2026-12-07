@@ -1,5 +1,6 @@
 import { ipcMain, dialog } from "electron";
 import fs from "fs";
+import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import type { ReadableStream as WebReadableStream } from "stream/web";
@@ -54,6 +55,8 @@ async function download({ filePath, url, body }: DownloadParams) {
   }
 
   const tmpPath = `${filePath}.part`;
+  // exports of several files go into a folder named after the chosen path
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
   try {
     await pipeline(
       Readable.fromWeb(response.body as WebReadableStream<Uint8Array>),
@@ -111,6 +114,9 @@ export function addExportEventListeners() {
     EXPORT_WRITE_FILE,
     async (_event, params: WriteFileParams): Promise<SaveFileResult> => {
       try {
+        await fs.promises.mkdir(path.dirname(params.filePath), {
+          recursive: true,
+        });
         await fs.promises.writeFile(
           params.filePath,
           Buffer.from(params.content, params.encoding),

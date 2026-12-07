@@ -4,6 +4,15 @@ import { Page } from "@/components/layout/Page";
 import { SectionTitle } from "@/components/layout/SectionTitle";
 import { TouchButton } from "@/components/touch/TouchButton";
 import {
+  ExportOptionsDialog,
+  HOUR,
+  type RangePreset,
+} from "@/components/export/ExportOptionsDialog";
+import { ExportResultDialog } from "@/components/feedback/ExportResultDialog";
+import { runDatabaseExport } from "@/components/graph/export";
+import { useExportDialog } from "@/hooks/useExportDialog";
+import { HISTORY_RETENTION_MS } from "@/lib/history";
+import {
   Table,
   TableBody,
   TableCell,
@@ -170,18 +179,60 @@ function Bar({ share, className }: { share: number; className?: string }) {
   );
 }
 
+const EXPORT_PRESETS: RangePreset[] = [
+  { label: "Last hour", span: HOUR },
+  { label: "Last 8 h", span: 8 * HOUR },
+  { label: "Last 24 h", span: 24 * HOUR },
+  { label: "Last 7 days", span: 7 * 24 * HOUR },
+  { label: "Everything (30 days)", span: HISTORY_RETENTION_MS },
+];
+
+/** "Export all": every machine, the system journal, events, markers and changes. */
+function ExportAllButton() {
+  const { notifyResult, dialogProps } = useExportDialog();
+  return (
+    <>
+      <ExportOptionsDialog
+        description="Exports everything the database holds for the chosen range into a new folder."
+        note="Each machine gets its own file with all its values. The system journal, events, markers and config/state changes are added as tables (CSV when only Excel is selected)."
+        presets={EXPORT_PRESETS}
+        defaultPreset="Last 24 h"
+        onExport={async (choice, onProgress) => {
+          const result = await runDatabaseExport(choice, onProgress);
+          notifyResult(result);
+          return result.success;
+        }}
+        trigger={(open) => (
+          <TouchButton
+            variant="outline"
+            icon="lu:Download"
+            onClick={open}
+            className="px-4 py-2 text-sm"
+          >
+            Export all
+          </TouchButton>
+        )}
+      />
+      <ExportResultDialog {...dialogProps} />
+    </>
+  );
+}
+
 export function DatabasePage() {
   const { storage, error, isLoading, refresh } = useStorage();
   const refreshButton = (
-    <TouchButton
-      variant="outline"
-      icon="lu:RefreshCw"
-      isLoading={isLoading}
-      onClick={refresh}
-      className="px-4 py-2 text-sm"
-    >
-      Refresh
-    </TouchButton>
+    <div className="flex gap-2">
+      <ExportAllButton />
+      <TouchButton
+        variant="outline"
+        icon="lu:RefreshCw"
+        isLoading={isLoading}
+        onClick={refresh}
+        className="px-4 py-2 text-sm"
+      >
+        Refresh
+      </TouchButton>
+    </div>
   );
 
   if (!storage) {

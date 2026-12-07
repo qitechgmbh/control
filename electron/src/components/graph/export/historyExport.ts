@@ -5,6 +5,7 @@ import {
   fetchHistory,
   HISTORY_EXPORT_URL,
   niceBucketMs,
+  type BucketSeries,
   type HistoryResponse,
 } from "@/lib/history";
 import { fetchMarkers } from "@/lib/markers";
@@ -47,7 +48,7 @@ export const EXPORT_FORMATS: {
   },
 ];
 
-const FILE_FILTERS: Record<
+export const FILE_FILTERS: Record<
   ExportFormat,
   { name: string; extensions: string[] }
 > = {
@@ -94,8 +95,9 @@ export function currentExportRange(
 
 // --------------------------------------------------------------- columns
 
-type Column = { name: string; label: string; scale: number };
-type MachineColumns = {
+/** An exported database path; `label` defaults to the path on the backend. */
+export type Column = { name: string; label?: string; scale: number };
+export type MachineColumns = {
   machine: MachineIdentificationUnique;
   measurements: Column[];
   targets: Column[];
@@ -114,7 +116,7 @@ function isTarget(line: GraphLine): line is GraphLine & { type: "target" } {
   return line.type === "target";
 }
 
-function machineKey(machine: MachineIdentificationUnique): string {
+export function machineKey(machine: MachineIdentificationUnique): string {
   const { vendor, machine: id } = machine.machine_identification;
   return `${vendor}-${id}-${machine.serial}`;
 }
@@ -163,8 +165,36 @@ export function exportColumns(sources: GraphExportSource[]): MachineColumns[] {
 
 // --------------------------------------------------------------- excel
 
-function scaled(values: number[], scale: number): number[] {
+export function scaled(values: number[], scale: number): number[] {
   return scale === 1 ? values : values.map((v) => v * scale);
+}
+
+/**
+ * A measurement from the history as Excel points. A bucket with more than one sample is
+ * a mean: it is exported as an interval, at the interval start, with its min, max and
+ * sample count.
+ */
+export function measuredPoints(
+  measured: BucketSeries,
+  scale: number,
+  intervalMs: number,
+): Pick<ExcelSeries, "points" | "intervals"> {
+  const averaged = measured.n.some((count) => count > 1);
+  return {
+    points: {
+      t: averaged
+        ? measured.t.map((t) => Math.floor(t / intervalMs) * intervalMs)
+        : measured.t,
+      v: scaled(measured.v, scale),
+    },
+    intervals: averaged
+      ? {
+          min: scaled(measured.min, scale),
+          max: scaled(measured.max, scale),
+          n: measured.n,
+        }
+      : undefined,
+  };
 }
 
 /** Live points of a series inside `range` (for series without database history). */
@@ -222,26 +252,9 @@ async function excelReport(
     for (const s of source.series) {
       const scale = s.historyScale ?? 1;
       const measured = s.history ? history?.measurements[s.history] : undefined;
-      // A bucket with more than one sample is a mean: export it as an interval, at
-      // the interval start, with its min, max and sample count.
-      const averaged = measured?.n.some((count) => count > 1) ?? false;
-      const intervalMs = history?.bucket_ms ?? bucketMs;
-      const points = measured
-        ? {
-            t: averaged
-              ? measured.t.map((t) => Math.floor(t / intervalMs) * intervalMs)
-              : measured.t,
-            v: scaled(measured.v, scale),
-          }
-        : livePoints(s, range);
-      const intervals =
-        measured && averaged
-          ? {
-              min: scaled(measured.min, scale),
-              max: scaled(measured.max, scale),
-              n: measured.n,
-            }
-          : undefined;
+      const { points, intervals } = measured
+        ? measuredPoints(measured, scale, history?.bucket_ms ?? bucketMs)
+        : { points: livePoints(s, range), intervals: undefined };
 
       const line = (s.lines ?? []).find(isTarget);
       const steps = line?.history ? history?.targets[line.history] : undefined;
@@ -270,9 +283,9 @@ async function excelReport(
 
 // --------------------------------------------------------------- run
 
-const EXTENSION = /\.(xlsx|csv|parquet)$/i;
+export const EXTENSION = /\.(xlsx|csv|parquet)$/i;
 
-function slug(text: string): string {
+export function slug(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
@@ -280,7 +293,7 @@ function slug(text: string): string {
 }
 
 /** `2026-11-23_14-05-09` in local time. */
-function fileTimestamp(): string {
+export function fileTimestamp(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
@@ -289,7 +302,7 @@ function fileTimestamp(): string {
   );
 }
 
-function timezone(): string {
+export function timezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   } catch {
@@ -306,25 +319,67 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function writeExcel(
-  sources: GraphExportSource[],
-  options: ExportOptions,
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Builds the report (which reads the database) and writes it as a workbook. */
+export async function writeExcelReport(
+  report: () => Promise<ExcelReport>,
   filePath: string,
 ): Promise<SaveFileResult> {
   try {
-    const report = await excelReport(sources, options.range, options.groupId);
-    const bytes = buildExcelWorkbook(report);
+    const bytes = buildExcelWorkbook(await report());
     return await writeFile({
       filePath,
       content: bytesToBase64(new Uint8Array(bytes)),
       encoding: "base64",
     });
   } catch (error) {
-    return {
-      success: false,
-      error: `Excel: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return { success: false, error: `Excel: ${errorText(error)}` };
   }
+}
+
+/** Streams one machine's columns as a wide CSV/Parquet table into `filePath`. */
+export async function downloadMachineTable(
+  format: "csv" | "parquet",
+  columns: MachineColumns,
+  range: ViewRange,
+  bucketMs: number,
+  filePath: string,
+): Promise<SaveFileResult> {
+  const result = await downloadToFile({
+    filePath,
+    url: HISTORY_EXPORT_URL,
+    body: {
+      machine_identification_unique: columns.machine,
+      measurements: columns.measurements,
+      targets: columns.targets,
+      from: Math.floor(range.min),
+      to: Math.ceil(range.max),
+      format,
+      bucket_ms: bucketMs > 0 ? bucketMs : undefined,
+      timezone: timezone(),
+    },
+  });
+  return result.success
+    ? result
+    : { ...result, error: `${format.toUpperCase()}: ${result.error}` };
+}
+
+/** One result for the popup: every file written, every error. */
+export function combineResults(results: SaveFileResult[]): SaveFileResult {
+  const saved = results.filter((r) => r.success);
+  const errors = results.filter((r) => !r.success).map((r) => r.error);
+  const removable = saved.find((r) => r.isRemovable);
+  return {
+    success: errors.length === 0,
+    error: errors.length ? errors.join("\n") : undefined,
+    filePath: saved[0]?.filePath,
+    filePaths: saved.map((r) => r.filePath!).filter(Boolean),
+    isRemovable: removable !== undefined,
+    mountPath: removable?.mountPath,
+  };
 }
 
 async function writeTable(
@@ -346,24 +401,14 @@ async function writeTable(
   for (const columns of machines) {
     // One file per machine; only pages showing several machines get a suffix.
     const suffix = machines.length > 1 ? `_${machineKey(columns.machine)}` : "";
-    const result = await downloadToFile({
-      filePath: `${basePath}${suffix}.${format}`,
-      url: HISTORY_EXPORT_URL,
-      body: {
-        machine_identification_unique: columns.machine,
-        measurements: columns.measurements,
-        targets: columns.targets,
-        from: Math.floor(options.range.min),
-        to: Math.ceil(options.range.max),
-        format,
-        bucket_ms: options.bucketMs > 0 ? options.bucketMs : undefined,
-        timezone: timezone(),
-      },
-    });
     results.push(
-      result.success
-        ? result
-        : { ...result, error: `${format.toUpperCase()}: ${result.error}` },
+      await downloadMachineTable(
+        format,
+        columns,
+        options.range,
+        options.bucketMs,
+        `${basePath}${suffix}.${format}`,
+      ),
     );
   }
   return results;
@@ -394,21 +439,15 @@ export async function runExport(
   const results: SaveFileResult[] = [];
   for (const format of options.formats) {
     if (format === "xlsx") {
-      results.push(await writeExcel(sources, options, `${basePath}.xlsx`));
+      results.push(
+        await writeExcelReport(
+          () => excelReport(sources, options.range, options.groupId),
+          `${basePath}.xlsx`,
+        ),
+      );
     } else {
       results.push(...(await writeTable(format, sources, options, basePath)));
     }
   }
-
-  const saved = results.filter((r) => r.success);
-  const errors = results.filter((r) => !r.success).map((r) => r.error);
-  const removable = saved.find((r) => r.isRemovable);
-  return {
-    success: errors.length === 0,
-    error: errors.length ? errors.join("\n") : undefined,
-    filePath: saved[0]?.filePath,
-    filePaths: saved.map((r) => r.filePath!).filter(Boolean),
-    isRemovable: removable !== undefined,
-    mountPath: removable?.mountPath,
-  };
+  return combineResults(results);
 }

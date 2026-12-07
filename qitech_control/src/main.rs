@@ -169,6 +169,7 @@ async fn init_db() -> clickhouse::Client {
             match migrate_db(&migrate_client).await {
                 Ok(()) => {
                     tracing::info!("database migrations done");
+                    api::journal::spawn(migrate_client.with_database("control_hub"));
                     break;
                 }
                 Err(e) => {
@@ -183,6 +184,25 @@ async fn init_db() -> clickhouse::Client {
     });
 
     // --- select database ---
+    client.with_database("control_hub")
+}
+
+/// A freshly migrated, empty `control_hub` on the ClickHouse at `CLICKHOUSE_URL`, for the
+/// `#[ignore]`d database tests. They share it, so run them one at a time:
+/// `CLICKHOUSE_URL=http://localhost:18123 cargo test -p qitech_control -- --ignored --test-threads=1`
+#[cfg(test)]
+async fn test_db() -> clickhouse::Client {
+    let url = env::var("CLICKHOUSE_URL").expect("CLICKHOUSE_URL is set");
+    let client = clickhouse::Client::default()
+        .with_url(url)
+        .with_setting("allow_experimental_json_type", "1")
+        .with_setting("input_format_binary_read_json_as_string", "1");
+    client
+        .query("DROP DATABASE IF EXISTS control_hub SYNC")
+        .execute()
+        .await
+        .expect("ClickHouse answers");
+    migrate_db(&client).await.expect("migrations run");
     client.with_database("control_hub")
 }
 
@@ -209,6 +229,9 @@ async fn migrate_db(client: &clickhouse::Client) -> anyhow::Result<()> {
     client.query(migration).execute().await?;
 
     let migration = include_str!("../migrations/init_machine_markers.sql");
+    client.query(migration).execute().await?;
+
+    let migration = include_str!("../migrations/init_system_journal.sql");
     client.query(migration).execute().await?;
 
     Ok(())

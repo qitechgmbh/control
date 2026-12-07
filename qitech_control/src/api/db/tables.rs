@@ -147,6 +147,26 @@ pub mod machine_measurements {
     }
 }
 
+pub mod system_journal {
+    use super::*;
+
+    pub const TABLE_NAME: &str = "system_journal";
+
+    /// One journal entry (see `migrations/init_system_journal.sql`).
+    #[derive(Debug, Clone, Serialize, Deserialize, clickhouse::Row)]
+    pub struct Row {
+        #[serde(with = "clickhouse::serde::chrono::datetime64::micros")]
+        pub timestamp: DateTime<Utc>,
+        pub boot_id: String,
+        pub priority: u8,
+        pub unit: String,
+        pub identifier: String,
+        pub pid: u32,
+        pub message: String,
+        pub cursor: String,
+    }
+}
+
 #[allow(dead_code)]
 pub mod machine_events {
     use super::*;
