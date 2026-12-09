@@ -6,6 +6,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  watch,
   writeSync,
 } from "node:fs";
 import path from "node:path";
@@ -19,6 +20,7 @@ import type { PresetsReadResult, PresetsWriteResult } from "./presets-channels";
 const FILE_NAME = "presets.json";
 const BACKUP_SUFFIX = ".bak";
 const TMP_SUFFIX = ".tmp";
+const WATCH_DEBOUNCE_MS = 200;
 
 function fsyncDir(dir: string) {
   try {
@@ -79,13 +81,13 @@ export class PresetsFileStore {
 
     const main = readValidJson(this.filePath);
     if (main !== null) {
-      return { status: "ok", content: main };
+      return { status: "ok", content: main, source: "main" };
     }
 
     const backup = readValidJson(this.backupPath);
     if (backup !== null) {
       console.warn("Preset file is corrupt, falling back to backup");
-      return { status: "ok", content: backup };
+      return { status: "ok", content: backup, source: "backup" };
     }
 
     // Both files exist but are unreadable. Move them aside so the user can
@@ -101,6 +103,29 @@ export class PresetsFileStore {
       }
     }
     return { status: "missing" };
+  }
+
+  /**
+   * Calls `onChange` (debounced) whenever presets.json is replaced or edited.
+   * Watches the directory, not the file: every write replaces the file by
+   * rename, which would silently end a watch on the file itself.
+   */
+  watch(onChange: () => void) {
+    mkdirSync(this.dir, { recursive: true });
+
+    let timer: NodeJS.Timeout | undefined;
+    const watcher = watch(this.dir, (_event, filename) => {
+      // filename can be null on some platforms: treat as a possible change.
+      if (filename !== null && filename !== FILE_NAME) {
+        return;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(onChange, WATCH_DEBOUNCE_MS);
+    });
+
+    watcher.on("error", (e) => {
+      console.error("Watching presets failed:", e);
+    });
   }
 
   write(content: string): PresetsWriteResult {

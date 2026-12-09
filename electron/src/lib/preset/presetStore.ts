@@ -232,6 +232,64 @@ async function hydrate() {
   usePresetStore.setState({ ...(data ?? {}), hydrated: true });
 }
 
+/**
+ * Re-reads presets.json, e.g. after it was edited by hand. Local changes that
+ * are not written yet always win: they will overwrite the file anyway.
+ */
+export async function reloadPresets() {
+  if (!usePresetStore.getState().hydrated || hasLocalChanges()) {
+    return;
+  }
+
+  const result = await window.presetStorage.read();
+  if (result.status !== "ok" || hasLocalChanges()) {
+    // "missing": keep what is in memory, it will be written on the next change.
+    return;
+  }
+  if (result.source === "backup") {
+    toastError(
+      "presets.json is invalid",
+      "The file could not be read, so the change was not loaded.",
+    );
+    return;
+  }
+  if (result.content === lastWrittenContent) {
+    return;
+  }
+
+  applyFileContent(result.content);
+}
+
+const hasLocalChanges = () => writeInFlight || pendingContent !== null;
+
+function applyFileContent(content: string) {
+  try {
+    const file = presetFileSchema.parse(JSON.parse(content));
+    const data = parseEntries(
+      file.presets,
+      file.latestPresetIds,
+      file.quarantined,
+    );
+    lastWrittenContent = content;
+    // A good file on disk means saving is safe again.
+    writesBlocked = false;
+    usePresetStore.setState(data);
+
+    if (data.quarantined.length > 0) {
+      toastError(
+        "Some presets are invalid",
+        `${data.quarantined.length} preset(s) could not be loaded and were kept aside unchanged.`,
+      );
+    }
+  } catch (e) {
+    console.error("Reloading presets failed", e);
+    toastError(
+      "presets.json is invalid",
+      "The file could not be read, so the change was not loaded.",
+    );
+  }
+}
+
 usePresetStore.subscribe((state, prev) => {
   if (!state.hydrated || !prev.hydrated) {
     return;
@@ -246,3 +304,5 @@ usePresetStore.subscribe((state, prev) => {
 });
 
 void hydrate();
+
+window.presetStorage.onChange(() => void reloadPresets());

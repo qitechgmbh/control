@@ -125,13 +125,15 @@ interface NixOSContext {
 }
 interface PresetStorageContext {
   read: () => Promise<
-    | { status: "ok"; content: string }
+    | { status: "ok"; content: string; source: "main" | "backup" }
     | { status: "missing" }
     | { status: "error"; error: string }
   >;
   write: (
     content: string,
   ) => Promise<{ status: "ok" } | { status: "error"; error: string }>;
+  /** Called when presets.json changed on disk. Returns an unsubscribe. */
+  onChange: (callback: () => void) => () => void;
 }
 
 declare interface Window {

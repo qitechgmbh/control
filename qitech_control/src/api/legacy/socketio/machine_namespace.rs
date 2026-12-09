@@ -53,7 +53,7 @@ impl MachineNamespaceManager {
                     measurements,
                     ..Default::default()
                 },
-                new_sockets: Default::default(),
+                default_state: None,
                 emit_state: false,
             },
         );
@@ -66,7 +66,7 @@ impl MachineNamespaceManager {
         };
 
         // --- drop the sockets, so reconnects get rejected by `add_socket` ---
-        for socket in entry.sockets.into_iter().chain(entry.new_sockets) {
+        for socket in entry.sockets {
             if let Err(e) = socket.disconnect() {
                 tracing::error!("Failed to disconnect socket for {ident}: {e}");
             }
@@ -244,23 +244,15 @@ impl MachineNamespaceManager {
 
             // --- emit state event ---
             if entry.emit_state
-                && let Some(data) = (adapter.init_state_event)(&entry.instance, false)
+                && let Some(data) =
+                    (adapter.init_state_event)(&entry.instance, entry.default_state.is_none())
             {
                 let event = SocketIOEvent::new("StateEvent", data);
+                if entry.default_state.is_none() {
+                    entry.default_state = Some(event.clone());
+                }
                 Self::broadcast(&mut entry.sockets, event);
                 entry.emit_state = false;
-            }
-
-            // --- emit default state to newly connected sockets ---
-            // Every socket gets its own: the frontend drops its store (and with
-            // it the default state) when it disconnects, so a reconnecting
-            // client would otherwise never learn the defaults again.
-            if !entry.new_sockets.is_empty()
-                && let Some(data) = (adapter.init_state_event)(&entry.instance, true)
-            {
-                let event = SocketIOEvent::new("StateEvent", data);
-                Self::broadcast(&mut entry.new_sockets, event);
-                entry.sockets.append(&mut entry.new_sockets);
             }
 
             // --- emit live values ---
@@ -297,8 +289,19 @@ impl MachineNamespaceManager {
 
         tracing::info!("Adding new main namespace socket!");
 
-        // --- store the socket; it joins `sockets` once it got the default state ---
-        entry.new_sockets.push(socket);
+        // --- replay the default state ---
+        // The frontend drops its store (and the default state with it) when it
+        // disconnects, so every socket needs it, not only the first one. The
+        // current state follows with the next state event.
+        if let Some(default_state) = &entry.default_state
+            && let Err(e) = socket.emit("event", default_state)
+        {
+            tracing::error!("Failed to send default state to {ident}: {e}");
+        }
+
+        // --- store the socket ---
+        entry.sockets.push(socket);
+        entry.emit_state = true;
     }
 
     fn broadcast(sockets: &mut Vec<SocketRef>, event: SocketIOEvent) {
@@ -322,8 +325,9 @@ impl MachineNamespaceManager {
 pub struct Entry {
     pub(crate) sockets: Vec<SocketRef>,
     pub(crate) instance: MachineInstance,
-    /// Sockets that have not received their default state event yet.
-    pub(crate) new_sockets: Vec<SocketRef>,
+    /// The first state event sent, replayed to every socket that connects
+    /// later. `None` until it was emitted.
+    pub(crate) default_state: Option<SocketIOEvent>,
     pub(crate) emit_state: bool,
 }
 
