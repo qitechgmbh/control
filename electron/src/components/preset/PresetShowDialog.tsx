@@ -13,14 +13,14 @@ import { Icon } from "../Icon";
 import { Separator } from "../ui/separator";
 import { PresetPreviewEntries, PresetPreviewTable } from "./PresetPreviewTable";
 import { MissingProperty } from "@/lib/preset/missingProperties";
-import { MissingPropertiesConfirm } from "./MissingPropertiesConfirm";
+import { MissingPropertiesWarning } from "./MissingPropertiesWarning";
 
 export type PresetShowDialogProps<T> = {
   preset: Preset<T>;
   previewEntries: PresetPreviewEntries<T>;
   onApply: (preset: Preset<T>) => void;
   hideDate?: boolean;
-  /** Properties the preset lacks; applying them asks for confirmation first. */
+  /** Properties the preset lacks; listed as a warning above the preview. */
   missingProperties?: MissingProperty[];
 };
 
@@ -32,28 +32,20 @@ export function PresetShowDialog<T>({
   missingProperties = [],
 }: PresetShowDialogProps<T>) {
   const [open, setOpen] = useState(false);
-  const [confirmingMissing, setConfirmingMissing] = useState(false);
 
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    setConfirmingMissing(false);
-  };
+  const isMissingProperties = missingProperties.length > 0;
+  // Without a known value there is nothing to apply or save.
+  const hasUnknownValues = missingProperties.some(
+    ({ defaultValue }) => defaultValue === undefined,
+  );
 
-  const apply = () => {
-    handleOpenChange(false);
+  const handleApply = () => {
+    setOpen(false);
     onApply(preset);
   };
 
-  const handleApply = () => {
-    if (missingProperties.length > 0 && !confirmingMissing) {
-      setConfirmingMissing(true);
-      return;
-    }
-    apply();
-  };
-
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <TouchButton variant="outline" icon="lu:Eye" className="w-max">
           Show
@@ -61,57 +53,50 @@ export function PresetShowDialog<T>({
       </DialogTrigger>
 
       <DialogContent>
-        {confirmingMissing ? (
-          <MissingPropertiesConfirm
-            presetName={preset.name}
-            missingProperties={missingProperties}
-            onCancel={() => handleOpenChange(false)}
-            onConfirm={apply}
-          />
-        ) : (
-          <>
-            <DialogHeader>
-              <DialogTitle className="flex flex-row items-center gap-2">
-                <Icon name="lu:Save" />
-                <span className="w-100 text-center">{preset.name}</span>
-              </DialogTitle>
-              <DialogDescription>
-                Applying presets carelessly might damage machines.
-              </DialogDescription>
-            </DialogHeader>
-            <Separator />
+        <DialogHeader>
+          <DialogTitle className="flex flex-row items-center gap-2">
+            <Icon name="lu:Save" />
+            <span className="w-100 text-center">{preset.name}</span>
+          </DialogTitle>
+          <DialogDescription>
+            Applying presets carelessly might damage machines.
+          </DialogDescription>
+        </DialogHeader>
+        <Separator />
 
-            <div className="flex flex-col gap-6 text-sm">
-              {!hideDate && (
-                <div>
-                  Latest modification at{" "}
-                  {preset.lastModified.toLocaleString() || "N/A"}
-                </div>
-              )}
-              <PresetPreviewTable entries={previewEntries} data={preset.data} />
+        <div className="flex max-h-[60vh] flex-col gap-6 overflow-y-auto text-sm">
+          {isMissingProperties && (
+            <MissingPropertiesWarning missingProperties={missingProperties} />
+          )}
+          {!hideDate && (
+            <div>
+              Latest modification at{" "}
+              {preset.lastModified.toLocaleString() || "N/A"}
             </div>
+          )}
+          <PresetPreviewTable entries={previewEntries} data={preset.data} />
+        </div>
 
-            <Separator />
-            <div className="flex flex-row gap-4">
-              <TouchButton
-                variant="outline"
-                icon="lu:X"
-                className="h-21 flex-1"
-                onClick={() => handleOpenChange(false)}
-              >
-                Abort
-              </TouchButton>
+        <Separator />
+        <div className="flex flex-row gap-4">
+          <TouchButton
+            variant="outline"
+            icon="lu:X"
+            className="h-21 flex-1"
+            onClick={() => setOpen(false)}
+          >
+            Abort
+          </TouchButton>
 
-              <TouchButton
-                className="h-21 flex-1 flex-shrink-0"
-                onClick={handleApply}
-                icon="lu:HardDriveDownload"
-              >
-                Apply to Machine
-              </TouchButton>
-            </div>
-          </>
-        )}
+          <TouchButton
+            className="h-21 flex-1 flex-shrink-0"
+            onClick={handleApply}
+            icon="lu:HardDriveDownload"
+            disabled={hasUnknownValues}
+          >
+            {isMissingProperties ? "Save and Apply" : "Apply to Machine"}
+          </TouchButton>
+        </div>
       </DialogContent>
     </Dialog>
   );
