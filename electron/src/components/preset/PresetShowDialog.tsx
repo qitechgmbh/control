@@ -12,12 +12,16 @@ import { DialogHeader } from "../ui/dialog";
 import { Icon } from "../Icon";
 import { Separator } from "../ui/separator";
 import { PresetPreviewEntries, PresetPreviewTable } from "./PresetPreviewTable";
+import { MissingProperty } from "@/lib/preset/missingProperties";
+import { MissingPropertiesWarning } from "./MissingPropertiesWarning";
 
 export type PresetShowDialogProps<T> = {
   preset: Preset<T>;
   previewEntries: PresetPreviewEntries<T>;
   onApply: (preset: Preset<T>) => void;
   hideDate?: boolean;
+  /** Properties the preset lacks; listed as a warning above the preview. */
+  missingProperties?: MissingProperty[];
 };
 
 export function PresetShowDialog<T>({
@@ -25,10 +29,17 @@ export function PresetShowDialog<T>({
   onApply,
   previewEntries,
   hideDate,
+  missingProperties = [],
 }: PresetShowDialogProps<T>) {
   const [open, setOpen] = useState(false);
 
-  const handleApply = (preset: Preset<T>) => {
+  const isMissingProperties = missingProperties.length > 0;
+  // Without a known value there is nothing to apply or save.
+  const hasUnknownValues = missingProperties.some(
+    ({ defaultValue }) => defaultValue === undefined,
+  );
+
+  const handleApply = () => {
     setOpen(false);
     onApply(preset);
   };
@@ -53,7 +64,10 @@ export function PresetShowDialog<T>({
         </DialogHeader>
         <Separator />
 
-        <div className="flex flex-col gap-6 text-sm">
+        <div className="flex max-h-[60vh] flex-col gap-6 overflow-y-auto text-sm">
+          {isMissingProperties && (
+            <MissingPropertiesWarning missingProperties={missingProperties} />
+          )}
           {!hideDate && (
             <div>
               Latest modification at{" "}
@@ -76,10 +90,11 @@ export function PresetShowDialog<T>({
 
           <TouchButton
             className="h-21 flex-1 flex-shrink-0"
-            onClick={() => handleApply(preset)}
+            onClick={handleApply}
             icon="lu:HardDriveDownload"
+            disabled={hasUnknownValues}
           >
-            Apply to Machine
+            {isMissingProperties ? "Save and Apply" : "Apply to Machine"}
           </TouchButton>
         </div>
       </DialogContent>

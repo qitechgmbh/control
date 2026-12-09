@@ -24,6 +24,7 @@ const extruder1PresetDataSchema = z
 
     pressureLimit: z.number(),
     pressureLimitEnabled: z.boolean(),
+    minExtrusionTemperature: z.number(),
 
     pidPressureKp: z.number(),
     pidPressureKi: z.number(),
@@ -90,6 +91,11 @@ const previewEntries: PresetPreviewEntries<Extruder2> = [
     renderValue: (data: Extruder2) =>
       data.pressureLimitEnabled ? "on" : "off",
   },
+  {
+    name: "Min Extrusion Temperature",
+    unit: "C",
+    renderValue: (data: Extruder2) => data.minExtrusionTemperature?.toFixed(1),
+  },
   previewSeparator,
   {
     name: "PID Pressue Kp",
@@ -122,6 +128,7 @@ export function Extruder2PresetsPage() {
 
     setExtruderPressureLimit,
     setExtruderPressureLimitEnabled,
+    setMinExtrusionTemperature,
 
     setPressurePidKd,
     setPressurePidKi,
@@ -144,6 +151,8 @@ export function Extruder2PresetsPage() {
 
     pressureLimit: s?.extruder_settings_state.pressure_limit,
     pressureLimitEnabled: s?.extruder_settings_state.pressure_limit_enabled,
+    minExtrusionTemperature:
+      s?.extruder_settings_state.min_extrusion_temperature,
 
     pidPressureKp: s?.pid_settings.pressure.kp,
     pidPressureKi: s?.pid_settings.pressure.ki,
@@ -176,6 +185,9 @@ export function Extruder2PresetsPage() {
 
     setExtruderPressureLimit(preset?.data?.pressureLimit ?? 100.0);
     setExtruderPressureLimitEnabled(preset?.data?.pressureLimitEnabled ?? true);
+    if (preset?.data?.minExtrusionTemperature !== undefined) {
+      setMinExtrusionTemperature(preset.data.minExtrusionTemperature);
+    }
 
     setPressurePidKp(preset?.data?.pidPressureKp ?? 0.16);
     setPressurePidKi(preset?.data?.pidPressureKi ?? 0.0);

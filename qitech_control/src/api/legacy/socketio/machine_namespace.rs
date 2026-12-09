@@ -53,7 +53,7 @@ impl MachineNamespaceManager {
                     measurements,
                     ..Default::default()
                 },
-                emitted_default_state: false,
+                default_state: None,
                 emit_state: false,
             },
         );
@@ -245,11 +245,13 @@ impl MachineNamespaceManager {
             // --- emit state event ---
             if entry.emit_state
                 && let Some(data) =
-                    (adapter.init_state_event)(&entry.instance, !entry.emitted_default_state)
+                    (adapter.init_state_event)(&entry.instance, entry.default_state.is_none())
             {
                 let event = SocketIOEvent::new("StateEvent", data);
+                if entry.default_state.is_none() {
+                    entry.default_state = Some(event.clone());
+                }
                 Self::broadcast(&mut entry.sockets, event);
-                entry.emitted_default_state = true;
                 entry.emit_state = false;
             }
 
@@ -287,6 +289,16 @@ impl MachineNamespaceManager {
 
         tracing::info!("Adding new main namespace socket!");
 
+        // --- replay the default state ---
+        // The frontend drops its store (and the default state with it) when it
+        // disconnects, so every socket needs it, not only the first one. The
+        // current state follows with the next state event.
+        if let Some(default_state) = &entry.default_state
+            && let Err(e) = socket.emit("event", default_state)
+        {
+            tracing::error!("Failed to send default state to {ident}: {e}");
+        }
+
         // --- store the socket ---
         entry.sockets.push(socket);
         entry.emit_state = true;
@@ -313,7 +325,9 @@ impl MachineNamespaceManager {
 pub struct Entry {
     pub(crate) sockets: Vec<SocketRef>,
     pub(crate) instance: MachineInstance,
-    pub(crate) emitted_default_state: bool,
+    /// The first state event sent, replayed to every socket that connects
+    /// later. `None` until it was emitted.
+    pub(crate) default_state: Option<SocketIOEvent>,
     pub(crate) emit_state: bool,
 }
 
