@@ -1,15 +1,22 @@
 import { OutsideCorner } from "@/components/OutsideCorner";
-import { useErroredMachines, useMachines } from "@/client/useMachines";
+import { EthercatDisturbanceBanner } from "@/components/EthercatDisturbanceBanner";
+import {
+  useErroredMachines,
+  useLinkLostMachines,
+  useMachines,
+} from "@/client/useMachines";
 import { useSocketioStore } from "@/client/socketioStore";
 import { useOnSubpath } from "@/lib/useOnSubpath";
+import { restartBackend } from "@/helpers/troubleshoot_helpers";
 import {
   Link,
   Outlet,
   useRouter,
   useRouterState,
 } from "@tanstack/react-router";
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import React from "react";
+import { toast } from "sonner";
 import { Icon, IconName } from "./Icon";
 import { useMainNamespace } from "@/client/mainNamespace";
 
@@ -65,6 +72,7 @@ export function useSidebarlessWidth() {
 export function SidebarLayout() {
   const machines = useMachines();
   const erroredMachines = useErroredMachines();
+  const linkLostMachines = useLinkLostMachines();
   const backendConnected = useSocketioStore((s) => s.backendConnected);
   const router = useRouter();
   const routerState = useRouterState();
@@ -75,6 +83,30 @@ export function SidebarLayout() {
     isIntentionalPreop,
   } = useMainNamespace();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const reconnectInFlight = useRef(false);
+
+  const handleLinkLostReconnect = async (machineName: string) => {
+    if (reconnectInFlight.current) {
+      return;
+    }
+    reconnectInFlight.current = true;
+    setIsReconnecting(true);
+    try {
+      router.navigate({ to: "/_sidebar/setup/ethercat" });
+      const result = await restartBackend();
+      if (result.success) {
+        toast.success(`Reconnecting ${machineName} (EtherCAT backend restart)`);
+      } else {
+        toast.error(`Reconnect failed: ${result.error ?? "unknown error"}`);
+      }
+    } catch (error) {
+      toast.error(`Reconnect failed: ${String(error)}`);
+    } finally {
+      reconnectInFlight.current = false;
+      setIsReconnecting(false);
+    }
+  };
 
   // Machine connection guard: redirect to setup if selected machine disconnects
   useEffect(() => {
@@ -184,9 +216,32 @@ export function SidebarLayout() {
           <div className="font-qitech line-clamp-none text-3xl">QITECH</div>
         </div>
         <div className="flex flex-col gap-2">
+          {linkLostMachines.map((machine) => (
+            <button
+              key={`link-lost-${machine.machine_identification_unique.serial}`}
+              type="button"
+              disabled={isReconnecting}
+              onClick={() => handleLinkLostReconnect(machine.name)}
+              title="Click to reconnect EtherCAT backend"
+              className="relative h-18 w-full px-2 text-left disabled:opacity-60"
+            >
+              <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-amber-400 bg-amber-50 px-2 text-center text-sm font-medium text-amber-950 hover:bg-amber-100">
+                <span className="flex items-center gap-1.5">
+                  <Icon name="lu:Unplug" className="size-4 shrink-0" />
+                  <span>{machine.name} (Link Lost)</span>
+                </span>
+                <span className="text-[11px] font-normal text-amber-800">
+                  {isReconnecting ? "Reconnecting…" : "Click to reconnect"}
+                </span>
+              </div>
+            </button>
+          ))}
           {items.map((item, index) => (
             <Fragment key={`${item.link}-${item.title}-${index}`}>
-              <SidebarItem {...item} isFirst={index === 0} />
+              <SidebarItem
+                {...item}
+                isFirst={index === 0 && linkLostMachines.length === 0}
+              />
             </Fragment>
           ))}
           {statusNotice && (
@@ -197,6 +252,7 @@ export function SidebarLayout() {
         </div>
       </div>
       <div className="ml-48" ref={outletRef}>
+        <EthercatDisturbanceBanner />
         <Outlet />
       </div>
     </SidebarlessWidthContext.Provider>

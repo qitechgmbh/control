@@ -36,6 +36,12 @@ export function SetupPage() {
           title: "Troubleshoot",
           icon: "lu:MessageSquareWarning",
         },
+        {
+          link: "manual",
+          activeLink: "manual",
+          title: "Manual",
+          icon: "lu:BookOpen",
+        },
       ]}
     />
   );

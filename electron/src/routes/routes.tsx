@@ -12,6 +12,7 @@ import { ModbusPage } from "@/setup/ModbusPage";
 import { MachinesPage } from "@/setup/MachinesPage";
 import { ChangelogPage } from "@/setup/ChangelogPage";
 import { TroubleshootPage } from "@/setup/Troubleshoot";
+import { SetupManualPage } from "@/setup/SetupManual";
 import { UpdateExecutePage } from "@/setup/UpdateExecutePage";
 
 import { Winder2Page } from "@/machines/winder/winder2/Winder2Page";
@@ -624,6 +625,12 @@ export const troubleshootRoute = createRoute({
   component: () => <TroubleshootPage />, // Placeholder for future troubleshooting page
 });
 
+export const setupManualRoute = createRoute({
+  getParentRoute: () => setupRoute,
+  path: "manual",
+  component: () => <SetupManualPage />,
+});
+
 export const ethercatRoute = createRoute({
   getParentRoute: () => setupRoute,
   path: "ethercat",
@@ -702,6 +709,7 @@ export const rootTree = RootRoute.addChildren([
         updateExecuteRoute,
       ]),
       troubleshootRoute,
+      setupManualRoute,
     ]),
     machinesRoute.addChildren([
       laser1SerialRoute.addChildren([

@@ -112,6 +112,7 @@ impl AquapathV1 {
             .execute(Self::switch_to_standby)
             .build()?;
         ctx.command("state.set_auto")
+            .can_execute(Self::can_enter_auto)
             .execute(Self::switch_to_auto)
             .build()?;
         ctx.command("pump.start_left_pump")
@@ -186,6 +187,7 @@ impl AquapathV1 {
                 .default(22.0)
                 .build()?,
             notice_event_emitter: ctx.event("notice_event").build()?,
+            ethercat_all_op: ctx.ethercat_all_op(),
             left: Reservoir::build_left(ctx, left_controller)?,
             right: Reservoir::build_right(ctx, right_controller)?,
         })

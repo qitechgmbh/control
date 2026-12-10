@@ -124,7 +124,7 @@ pub async fn main() -> anyhow::Result<()> {
 }
 
 pub(crate) const ETHERCAT_TARGET_CYCLE_TIME_US: u64 = 1000;
-pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 50;
+pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 25;
 pub(crate) const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 5000;
 pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 5000;
 
@@ -134,7 +134,6 @@ struct EthercatEnvConfig {
     max_consecutive_failures: u32,
     max_failure_duration_ms: u64,
     op_recovery_enabled: bool,
-    winder_auto_reenable_enabled: bool,
 }
 
 impl EthercatEnvConfig {
@@ -161,11 +160,6 @@ impl EthercatEnvConfig {
             op_recovery_enabled: parse_env_bool(
                 "ETHERCAT_OP_RECOVERY_ENABLED",
                 env::var("ETHERCAT_OP_RECOVERY_ENABLED").ok().as_deref(),
-                true,
-            ),
-            winder_auto_reenable_enabled: parse_env_bool(
-                "WINDER_AUTO_REENABLE_ENABLED",
-                env::var("WINDER_AUTO_REENABLE_ENABLED").ok().as_deref(),
                 true,
             ),
         }
@@ -281,7 +275,6 @@ fn log_startup_environment(stay_in_preop: bool, ecat_env: &EthercatEnvConfig) {
         ethercat_max_consecutive_failures = ecat_env.max_consecutive_failures,
         ethercat_max_failure_duration_ms = ecat_env.max_failure_duration_ms,
         ethercat_op_recovery_enabled = ecat_env.op_recovery_enabled,
-        winder_auto_reenable_enabled = ecat_env.winder_auto_reenable_enabled,
         "qitech-control-server startup environment"
     );
 }
@@ -325,6 +318,11 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_pdu_timeout_is_25_ms() {
+        assert_eq!(DEFAULT_ETHERCAT_PDU_TIMEOUT_MS, 25);
+    }
 
     #[test]
     fn parse_env_helpers_handle_valid_and_invalid_inputs() {

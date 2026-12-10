@@ -20,7 +20,7 @@ import {
 import { useRef } from "react";
 import { rustEnum } from "@/lib/types";
 import { toast } from "sonner";
-import { resolveEthercatDisconnectError } from "./ethercatDisconnectNotice";
+import { resolveEthercatDisconnectNotice } from "./ethercatDisconnectNotice";
 import { recordEthercatFramesLostEvent } from "./ethercatFramesLostHistory";
 
 export type EthercatDevices = z.infer<typeof ethercatDevicesSchema>;
@@ -73,6 +73,11 @@ export const ethercatFramesLostEventDataSchema = z.object({
   total: z.number().int(),
   last_consecutive: z.number().int(),
   last_failed_at: z.number().int().nullable(),
+  frame_losses_total: z.number().int().default(0),
+  rescued_retries_total: z.number().int().default(0),
+  link_drops_total: z.number().int().default(0),
+  carrier_down: z.boolean().default(false),
+  all_subdevices_operational: z.boolean().default(true),
 });
 
 export type EthercatFramesLostEventData = z.infer<
@@ -87,13 +92,13 @@ export type EthercatFramesLostEvent = z.infer<
   typeof ethercatFramesLostEventSchema
 >;
 
+export const machineObjSchema = z.object({
+  machine_identification_unique: machineIdentificationUnique,
+  error: z.string().nullable(),
+});
+
 export const machinesEventDataSchema = z.object({
-  machines: z.array(
-    z.object({
-      machine_identification_unique: machineIdentificationUnique,
-      error: z.string().nullable(),
-    }),
-  ),
+  machines: z.array(machineObjSchema),
 });
 
 export type MachinesEventData = z.infer<typeof machinesEventDataSchema>;
@@ -163,13 +168,17 @@ export const mainNamespaceStoreSchema = z.object({
   ethercatState: ethercatStateEventSchema.nullable(),
   ethercatFramesLost: ethercatFramesLostEventSchema.nullable(),
   machines: machinesEventSchema.nullable(),
+  lastConnectedMachines: z.array(machineObjSchema),
   ethercatInterfaceDiscovery: ethercatInterfaceDiscoveryEventSchema.nullable(),
   modbusDevices: modbusDevicesEventSchema.nullable(),
   isIntentionalPreop: z.boolean(),
   lastEthercatDisconnectError: z
     .object({
+      cause: z.enum(["link_drop", "frame_loss", "runtime_stopped"]),
+      title: z.string(),
       message: z.string(),
       ts: z.number(),
+      recoveredToOp: z.boolean(),
     })
     .nullable(),
 });
@@ -182,6 +191,7 @@ export const createMainNamespaceStore = (): StoreApi<MainNamespaceStore> => {
     ethercatState: null,
     ethercatFramesLost: null,
     machines: null,
+    lastConnectedMachines: [],
     ethercatInterfaceDiscovery: null,
     modbusDevices: null,
     isIntentionalPreop: false,
@@ -209,47 +219,63 @@ export function mainMessageHandler(
       if (eventName === "EthercatDevicesEvent") {
         const parsed = ethercatDevicesEventSchema.parse(event);
         const errorMessage = parsed.data.Error;
-        if (errorMessage) {
-          toast.error("EtherCAT Runtime Stopped", {
-            description: errorMessage,
+        const currentNotice = store.getState().lastEthercatDisconnectError;
+        const resolution = errorMessage
+          ? resolveEthercatDisconnectNotice(currentNotice, {
+              kind: "devices_error",
+              message: errorMessage,
+              ts: parsed.ts,
+            })
+          : parsed.data.Done
+            ? resolveEthercatDisconnectNotice(currentNotice, {
+                kind: "devices_done",
+              })
+            : { next: currentNotice };
+
+        if (resolution.toast) {
+          toast.error(resolution.toast.title, {
+            description: resolution.toast.description,
             duration: 15000,
           });
         }
         store.setState((state) => ({
           ...state,
           ethercatDevices: parsed,
-          lastEthercatDisconnectError: errorMessage
-            ? resolveEthercatDisconnectError(
-                state.lastEthercatDisconnectError,
-                {
-                  kind: "devices_error",
-                  message: errorMessage,
-                  ts: parsed.ts,
-                },
-              )
-            : parsed.data.Done
-              ? resolveEthercatDisconnectError(
-                  state.lastEthercatDisconnectError,
-                  { kind: "devices_done" },
-                )
-              : state.lastEthercatDisconnectError,
+          lastEthercatDisconnectError: resolution.next,
         }));
       } else if (eventName === "EthercatStateEvent") {
         const parsed = ethercatStateEventSchema.parse(event);
         store.setState((state) => ({
           ...state,
           ethercatState: parsed,
-          lastEthercatDisconnectError: resolveEthercatDisconnectError(
+          lastEthercatDisconnectError: resolveEthercatDisconnectNotice(
             state.lastEthercatDisconnectError,
             { kind: "state", state: parsed.data.State },
-          ),
+          ).next,
         }));
       } else if (eventName === "EthercatFramesLostEvent") {
         const parsed = ethercatFramesLostEventSchema.parse(event);
         recordEthercatFramesLostEvent(parsed.data);
+        const prevState = store.getState();
+        const resolution = resolveEthercatDisconnectNotice(
+          prevState.lastEthercatDisconnectError,
+          {
+            kind: "frames_lost",
+            prev: prevState.ethercatFramesLost?.data ?? null,
+            next: parsed.data,
+            ts: parsed.ts,
+          },
+        );
+        if (resolution.toast) {
+          toast.error(resolution.toast.title, {
+            description: resolution.toast.description,
+            duration: 15000,
+          });
+        }
         store.setState((state) => ({
           ...state,
           ethercatFramesLost: parsed,
+          lastEthercatDisconnectError: resolution.next,
         }));
       } else if (eventName === "MachinesEvent") {
         const validatedEvent = machinesEventSchema.parse(event);
@@ -288,9 +314,17 @@ export function mainMessageHandler(
           });
         }
 
+        const validNewMachines = validatedEvent.data.machines.filter(
+          (m) => m.error === null,
+        );
+
         store.setState((state) => ({
           ...state,
           machines: validatedEvent,
+          lastConnectedMachines:
+            validNewMachines.length > 0
+              ? validNewMachines
+              : state.lastConnectedMachines,
         }));
       } else if (eventName === "EthercatInterfaceDiscoveryEvent") {
         store.setState((state) => ({

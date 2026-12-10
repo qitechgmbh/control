@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 use std::time::Duration;
-use std::time::Instant;
 
 use qitech_control_core::converters::linear_step_converter::LinearStepConverter;
 use qitech_framework::machine::ActErrorKind;
@@ -23,8 +22,6 @@ use qitech_lib::units::length::millimeter;
 use qitech_lib::units::velocity::millimeter_per_second;
 
 use crate::machines::winder_v2::WinderV1;
-use crate::machines::winder_v2::stepper_recovery::AxisEnableRecovery;
-use crate::machines::winder_v2::stepper_recovery::poll_axis_enable_recovery;
 
 mod types;
 use types::HomingState;
@@ -65,9 +62,6 @@ pub struct Traverse {
     // --- converters ---
     fullstep_converter: LinearStepConverter,
     microstep_converter: LinearStepConverter,
-
-    // --- recovery ---
-    recovery: AxisEnableRecovery,
 }
 
 // --- constants ---
@@ -185,7 +179,6 @@ impl Traverse {
                 200 * MICROSTEPS,
                 Length::new::<millimeter>(32.0),
             ),
-            recovery: AxisEnableRecovery::from_env(),
         })
     }
 }
@@ -218,7 +211,7 @@ impl Traverse {
             let mut dev = self.device.borrow_mut();
             dev.set_enabled(Self::PORT, enabled);
             if !enabled {
-                self.recovery.on_disabled();
+                let _ = dev.set_speed(Self::PORT, 0.0);
             }
         }
 
@@ -227,41 +220,6 @@ impl Traverse {
 
     pub fn is_bus_operational(&self) -> bool {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
-    }
-
-    pub fn is_recovering(&self) -> bool {
-        self.recovery.is_recovering()
-    }
-
-    pub fn pause_for_recovery(&mut self) {
-        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
-            tracing::warn!(
-                ?err,
-                "Failed to zero traverse velocity during recovery pause"
-            );
-        }
-    }
-
-    pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
-        let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
-        let outcome = poll_axis_enable_recovery(
-            &mut self.recovery,
-            &self.device,
-            Self::PORT,
-            "traverse",
-            wanted_enabled,
-            now,
-        );
-        if outcome.re_enabled {
-            if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
-                tracing::warn!(
-                    ?err,
-                    "Failed to zero traverse velocity on stepper rising-edge re-enable"
-                );
-            }
-            tracing::info!("Zeroed traverse velocity after stepper rising-edge re-enable");
-        }
-        outcome.trip_reason
     }
 
     pub fn update(&mut self, dt: Duration, spool_speed: AngularVelocity) {

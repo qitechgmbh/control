@@ -18,7 +18,12 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Machine manuals shipped under `public/manuals/<machine>/<language>.pdf`. */
-export type ManualMachine = "aquapath" | "extruder" | "laser" | "winder";
+export type ManualMachine =
+  | "aquapath"
+  | "extruder"
+  | "laser"
+  | "winder"
+  | "setup";
 type ManualLanguage = "en" | "de";
 
 const LANGUAGES: { key: ManualLanguage; label: string }[] = [

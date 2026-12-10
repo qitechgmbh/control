@@ -155,29 +155,50 @@ impl MainNamespaceManager {
         self.modbus_devices = Some(devices);
     }
 
-    /// Returns the new lost frames counter if `report` changed it.
+    /// Returns the updated EtherCAT health snapshot if any counter, carrier state, or subdevice
+    /// OP state changed in `report`.
     pub fn diff_ecat_frames_lost(&self, report: &RuntimeReport) -> Option<EthercatFramesLostEvent> {
         let ecat = &report.ethercat;
+        let prev = self.ecat_frames_lost;
 
-        if ecat.failed_cycles > 0 {
-            // --- the runtime counts consecutive failures across report windows,
-            // so the window peak is the length of the run that is ongoing or just ended ---
-            return Some(EthercatFramesLostEvent {
-                total: ecat.failed_cycles_total,
-                last_consecutive: ecat.max_consecutive_failures,
-                last_failed_at: Some(report.timestamp.timestamp_millis()),
-            });
-        }
+        let runtime_restarted = ecat.failed_cycles_total < prev.total
+            || ecat.frame_losses_total < prev.frame_losses_total
+            || ecat.rescued_retries_total < prev.rescued_retries_total
+            || ecat.link_drops_total < prev.link_drops_total;
 
-        // --- the total is not reset between reports, so a lower value means the runtime restarted ---
-        if ecat.failed_cycles_total < self.ecat_frames_lost.total {
-            return Some(EthercatFramesLostEvent {
-                total: ecat.failed_cycles_total,
-                ..Default::default()
-            });
-        }
+        let new_disturbance = ecat.failed_cycles > 0
+            || ecat.frame_losses_total > prev.frame_losses_total
+            || ecat.rescued_retries_total > prev.rescued_retries_total
+            || ecat.link_drops_total > prev.link_drops_total;
 
-        None
+        let last_consecutive = if ecat.failed_cycles > 0 {
+            ecat.max_consecutive_failures
+        } else if runtime_restarted {
+            0
+        } else {
+            prev.last_consecutive
+        };
+
+        let last_failed_at = if new_disturbance {
+            Some(report.timestamp.timestamp_millis())
+        } else if runtime_restarted {
+            None
+        } else {
+            prev.last_failed_at
+        };
+
+        let next = EthercatFramesLostEvent {
+            total: ecat.failed_cycles_total,
+            last_consecutive,
+            last_failed_at,
+            frame_losses_total: ecat.frame_losses_total,
+            rescued_retries_total: ecat.rescued_retries_total,
+            link_drops_total: ecat.link_drops_total,
+            carrier_down: ecat.carrier_down,
+            all_subdevices_operational: ecat.all_subdevices_operational,
+        };
+
+        if next != prev { Some(next) } else { None }
     }
 
     pub fn set_ecat_frames_lost(&mut self, frames_lost: EthercatFramesLostEvent) {
@@ -188,6 +209,10 @@ impl MainNamespaceManager {
     pub fn set_ecat_lost(&mut self, reason: &str) {
         self.ecat_devices = None;
         self.ecat_state = Some("lost");
+        self.ecat_frames_lost.all_subdevices_operational = false;
+
+        let frames_lost_event =
+            SocketIOEvent::new("EthercatFramesLostEvent", self.ecat_frames_lost);
 
         let devices_event = SocketIOEvent::new(
             "EthercatDevicesEvent",
@@ -200,6 +225,7 @@ impl MainNamespaceManager {
         );
 
         tracing::error!("EtherCAT lost: {reason}");
+        self.broadcast(frames_lost_event);
         self.broadcast(devices_event);
         self.broadcast(state_event);
 
@@ -270,5 +296,85 @@ impl MainNamespaceManager {
                 Err(socketioxide::SendError::Socket(_)) => false,
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_ecat_frames_lost_emits_on_op_transitions_retries_link_drops_and_restarts() {
+        let mut ns = MainNamespaceManager::default();
+        assert!(ns.ecat_frames_lost.all_subdevices_operational);
+
+        let mut report = RuntimeReport::default();
+        assert!(ns.diff_ecat_frames_lost(&report).is_none());
+
+        // Subdevice leaves OP even when failed_cycles == 0 in the current report window.
+        report.ethercat.all_subdevices_operational = false;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit when all_subdevices_operational flips false");
+        assert!(!ev.all_subdevices_operational);
+        assert_eq!(ev.total, 0);
+        ns.set_ecat_frames_lost(ev);
+
+        // Unchanged snapshot does not re-emit.
+        assert!(ns.diff_ecat_frames_lost(&report).is_none());
+
+        // Rescued retry without hard failure emits and updates last_failed_at.
+        report.ethercat.rescued_retries_total = 2;
+        report.ethercat.frame_losses_total = 2;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit on rescued retry");
+        assert_eq!(ev.rescued_retries_total, 2);
+        assert_eq!(ev.frame_losses_total, 2);
+        assert!(ev.last_failed_at.is_some());
+        ns.set_ecat_frames_lost(ev);
+
+        // Link drop with carrier_down emits, then OP & carrier recovery emits.
+        report.ethercat.failed_cycles = 1;
+        report.ethercat.failed_cycles_total = 1;
+        report.ethercat.max_consecutive_failures = 3;
+        report.ethercat.link_drops_total = 1;
+        report.ethercat.carrier_down = true;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit on link drop");
+        assert_eq!(ev.link_drops_total, 1);
+        assert!(ev.carrier_down);
+        assert_eq!(ev.last_consecutive, 3);
+        ns.set_ecat_frames_lost(ev);
+
+        report.ethercat.failed_cycles = 0;
+        report.ethercat.max_consecutive_failures = 0;
+        report.ethercat.carrier_down = false;
+        report.ethercat.all_subdevices_operational = true;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit when link and OP recover");
+        assert!(!ev.carrier_down);
+        assert!(ev.all_subdevices_operational);
+        assert_eq!(ev.last_consecutive, 3);
+        ns.set_ecat_frames_lost(ev);
+
+        // Runtime restart resets cumulative totals and clears last_consecutive/last_failed_at.
+        let fresh = RuntimeReport::default();
+        let ev = ns
+            .diff_ecat_frames_lost(&fresh)
+            .expect("should emit on runtime restart");
+        assert_eq!(ev.total, 0);
+        assert_eq!(ev.frame_losses_total, 0);
+        assert_eq!(ev.link_drops_total, 0);
+        assert_eq!(ev.last_consecutive, 0);
+        assert_eq!(ev.last_failed_at, None);
+        assert!(ev.all_subdevices_operational);
+        ns.set_ecat_frames_lost(ev);
+
+        // Fatal runtime loss marks all_subdevices_operational false.
+        ns.set_ecat_lost("bus lost");
+        assert!(!ns.ecat_frames_lost.all_subdevices_operational);
     }
 }

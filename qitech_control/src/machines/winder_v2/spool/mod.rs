@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use std::time::Instant;
 
 use qitech_control_core::converters::angular_step_converter::AngularStepConverter;
 use qitech_framework::machine::BuildContext;
@@ -20,8 +19,6 @@ use qitech_lib::units::velocity::meter_per_second;
 use crate::machines::winder_v2::TensionArm;
 use crate::machines::winder_v2::WinderV1;
 use crate::machines::winder_v2::puller::Puller;
-use crate::machines::winder_v2::stepper_recovery::AxisEnableRecovery;
-use crate::machines::winder_v2::stepper_recovery::poll_axis_enable_recovery;
 use crate::types::RotationDirection;
 
 mod types;
@@ -56,9 +53,6 @@ pub struct Spool {
 
     // --- converters ---
     pub(crate) step_converter: AngularStepConverter,
-
-    // --- recovery ---
-    recovery: AxisEnableRecovery,
 }
 
 // --- constants ---
@@ -91,7 +85,6 @@ impl Spool {
             progress: ctx.measurement::<meter>("spool.progress").build()?,
             speed_controller,
             step_converter: AngularStepConverter::new(200),
-            recovery: AxisEnableRecovery::from_env(),
         })
     }
 }
@@ -112,45 +105,13 @@ impl Spool {
                 .set_enabled(Self::PORT, dev_enabled);
             self.speed_controller.set_enalbed(sc_enabled);
             if !dev_enabled {
-                self.recovery.on_disabled();
+                self.halt_velocity("standby");
             }
         }
-    }
-
-    pub fn poll_enable_recovery(&mut self, now: Instant) -> Option<&'static str> {
-        let wanted_enabled = !matches!(self.mode.get(), Mode::Standby);
-        let outcome = poll_axis_enable_recovery(
-            &mut self.recovery,
-            &self.device,
-            Self::PORT,
-            "spool",
-            wanted_enabled,
-            now,
-        );
-        if outcome.re_enabled {
-            self.speed_controller.reset_ramp();
-            self.velocity.set(AngularVelocity::ZERO);
-            if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
-                tracing::warn!(
-                    ?err,
-                    "Failed to zero spool velocity on stepper rising-edge re-enable"
-                );
-            }
-            tracing::info!("Reset spool velocity ramp to zero after stepper rising-edge re-enable");
-        }
-        outcome.trip_reason
     }
 
     pub fn is_bus_operational(&self) -> bool {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
-    }
-
-    pub fn is_recovering(&self) -> bool {
-        self.recovery.is_recovering()
-    }
-
-    pub fn pause_for_recovery(&mut self) {
-        self.halt_velocity("stepper recovery pause");
     }
 
     pub fn halt_for_sensor_fault(&mut self) {

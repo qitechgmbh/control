@@ -2,14 +2,15 @@ import {
   MachineProperties,
   MachineIdentificationUnique,
 } from "@/machines/types";
-import { useMainNamespace } from "./mainNamespace";
+import { MachinesEventData, useMainNamespace } from "./mainNamespace";
+import { useSocketioStore } from "./socketioStore";
 import {
   getVendorProperties,
   getMachineProperties,
   VendorProperties,
 } from "@/machines/properties";
 
-type UseMachine = {
+export type UseMachine = {
   machine_identification_unique: MachineIdentificationUnique;
   name: MachineProperties["name"];
   version: MachineProperties["version"];
@@ -18,41 +19,86 @@ type UseMachine = {
   icon: MachineProperties["icon"];
 };
 
+function resolveValidMachines(
+  rawMachines: MachinesEventData["machines"],
+): UseMachine[] {
+  return rawMachines
+    .filter((machine) => machine.error === null)
+    .map((machine) => {
+      const machinePreset = getMachineProperties(
+        machine.machine_identification_unique.machine_identification,
+      );
+      if (!machinePreset) {
+        return undefined;
+      }
+      const vendorPreset = getVendorProperties(
+        machinePreset.machine_identification.vendor,
+      );
+      if (!vendorPreset) {
+        return undefined;
+      }
+      return {
+        machine_identification_unique: machine.machine_identification_unique,
+        name: machinePreset.name,
+        version: machinePreset.version,
+        slug: machinePreset.slug,
+        vendor: vendorPreset.name,
+        icon: machinePreset.icon,
+      };
+    })
+    .filter((machine): machine is UseMachine => machine !== undefined);
+}
+
 // returns only valid machines
 export function useMachines(): UseMachine[] {
   const { machines } = useMainNamespace();
 
-  if (machines?.data)
-    return (
-      machines.data.machines
-        .filter((machine) => machine.error === null)
-        .map((machine) => {
-          const machinePreset = getMachineProperties(
-            machine.machine_identification_unique.machine_identification,
-          );
-          if (!machinePreset) {
-            return undefined;
-          }
-          const vendorPreset = getVendorProperties(
-            machinePreset.machine_identification.vendor,
-          );
-          if (!vendorPreset) {
-            return undefined;
-          }
-          return {
-            machine_identification_unique:
-              machine.machine_identification_unique,
-            name: machinePreset.name,
-            version: machinePreset.version,
-            slug: machinePreset.slug,
-            vendor: vendorPreset.name,
-            icon: machinePreset.icon,
-          };
-        })
-        .filter((machine) => machine !== undefined) || []
-    );
+  if (machines?.data) {
+    return resolveValidMachines(machines.data.machines);
+  }
 
   return [];
+}
+
+/**
+ * Returns the last known connected machines when the EtherCAT bus or backend
+ * has disconnected (> 5 s) so the sidebar keeps `<Machine> (Link Lost)` entries
+ * with click-to-reconnect instead of making machines vanish silently.
+ */
+export function useLinkLostMachines(): UseMachine[] {
+  const {
+    machines,
+    lastConnectedMachines,
+    ethercatState,
+    ethercatFramesLost,
+    lastEthercatDisconnectError,
+    isIntentionalPreop,
+  } = useMainNamespace();
+  const backendConnected = useSocketioStore((s) => s.backendConnected);
+
+  if (isIntentionalPreop || lastConnectedMachines.length === 0) {
+    return [];
+  }
+
+  const activeMachines = machines?.data
+    ? resolveValidMachines(machines.data.machines)
+    : [];
+  if (activeMachines.length > 0) {
+    return [];
+  }
+
+  const stateLower = ethercatState?.data.State.toLowerCase();
+  const linkLost =
+    !backendConnected ||
+    stateLower === "lost" ||
+    lastEthercatDisconnectError !== null ||
+    ethercatFramesLost?.data.carrier_down === true;
+
+  if (!linkLost) {
+    return [];
+  }
+
+  return resolveValidMachines(lastConnectedMachines);
 }
 
 export type UseErroredMachine = {

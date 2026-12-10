@@ -11,6 +11,11 @@ export interface EthercatFramesLostEventPayload {
   total: number;
   last_consecutive: number;
   last_failed_at: number | null;
+  frame_losses_total?: number;
+  rescued_retries_total?: number;
+  link_drops_total?: number;
+  carrier_down?: boolean;
+  all_subdevices_operational?: boolean;
 }
 
 export interface EthercatFramesLostStats {
@@ -18,11 +23,15 @@ export interface EthercatFramesLostStats {
   peakConsecutive: number;
   singleFrameGlitchSeconds: number;
   burstSeconds: number;
+  linkDropsTotal: number;
+  linkDropSeconds: number;
+  rescuedRetriesTotal: number;
 }
 
 export interface EthercatFramesLostSnapshot {
   framesLostPerSec: TimeSeries;
   maxConsecutivePerSec: TimeSeries;
+  linkDropsPerSec: TimeSeries;
   stats: EthercatFramesLostStats;
 }
 
@@ -31,6 +40,9 @@ const EMPTY_STATS: EthercatFramesLostStats = {
   peakConsecutive: 0,
   singleFrameGlitchSeconds: 0,
   burstSeconds: 0,
+  linkDropsTotal: 0,
+  linkDropSeconds: 0,
+  rescuedRetriesTotal: 0,
 };
 
 function createTrackedTimeSeries(): TimeSeriesWithInsert {
@@ -46,12 +58,16 @@ function createTrackedTimeSeries(): TimeSeriesWithInsert {
 export class EthercatFramesLostTracker {
   private framesLostSeries!: TimeSeries;
   private maxConsecutiveSeries!: TimeSeries;
+  private linkDropsSeries!: TimeSeries;
   private insertFramesLost!: TimeSeriesWithInsert["insert"];
   private insertMaxConsecutive!: TimeSeriesWithInsert["insert"];
+  private insertLinkDrops!: TimeSeriesWithInsert["insert"];
 
-  private lastTotal: number | null = null;
+  private lastFrameLossesTotal: number | null = null;
+  private lastLinkDropsTotal: number | null = null;
   private bucketFramesLost = 0;
   private bucketMaxConsecutive = 0;
+  private bucketLinkDrops = 0;
   private stats: EthercatFramesLostStats = { ...EMPTY_STATS };
 
   constructor(initialTimestamp: number = Date.now()) {
@@ -61,9 +77,11 @@ export class EthercatFramesLostTracker {
   private initSeries(initialTimestamp: number): void {
     const framesLost = createTrackedTimeSeries();
     const maxConsecutive = createTrackedTimeSeries();
+    const linkDrops = createTrackedTimeSeries();
 
     this.insertFramesLost = framesLost.insert;
     this.insertMaxConsecutive = maxConsecutive.insert;
+    this.insertLinkDrops = linkDrops.insert;
 
     const t0 = initialTimestamp - ETHERCAT_FRAMES_LOST_FLUSH_INTERVAL_MS;
     const t1 = initialTimestamp;
@@ -86,48 +104,85 @@ export class EthercatFramesLostTracker {
       timestamp: t1,
     });
 
+    let ldSeries = this.insertLinkDrops(linkDrops.initialTimeSeries, {
+      value: 0,
+      timestamp: t0,
+    });
+    ldSeries = this.insertLinkDrops(ldSeries, {
+      value: 0,
+      timestamp: t1,
+    });
+
     this.framesLostSeries = flSeries;
     this.maxConsecutiveSeries = mcSeries;
-    this.lastTotal = null;
+    this.linkDropsSeries = ldSeries;
+    this.lastFrameLossesTotal = null;
+    this.lastLinkDropsTotal = null;
     this.bucketFramesLost = 0;
     this.bucketMaxConsecutive = 0;
+    this.bucketLinkDrops = 0;
     this.stats = { ...EMPTY_STATS };
   }
 
   recordEvent(data: EthercatFramesLostEventPayload): void {
-    if (this.lastTotal === null) {
-      this.lastTotal = data.total;
+    const frameLossesTotal = data.frame_losses_total ?? data.total;
+    const linkDropsTotal = data.link_drops_total ?? 0;
+    const rescuedRetriesTotal = data.rescued_retries_total ?? 0;
+
+    this.stats = {
+      ...this.stats,
+      linkDropsTotal,
+      rescuedRetriesTotal,
+    };
+
+    if (
+      this.lastFrameLossesTotal === null ||
+      this.lastLinkDropsTotal === null
+    ) {
+      this.lastFrameLossesTotal = frameLossesTotal;
+      this.lastLinkDropsTotal = linkDropsTotal;
       return;
     }
 
-    if (data.total < this.lastTotal) {
-      this.lastTotal = data.total;
-      if (data.total > 0) {
-        this.bucketFramesLost += data.total;
+    if (frameLossesTotal < this.lastFrameLossesTotal) {
+      this.lastFrameLossesTotal = frameLossesTotal;
+      if (frameLossesTotal > 0) {
+        this.bucketFramesLost += frameLossesTotal;
         this.bucketMaxConsecutive = Math.max(
           this.bucketMaxConsecutive,
           data.last_consecutive,
         );
       }
-      return;
+    } else {
+      const frameDelta = frameLossesTotal - this.lastFrameLossesTotal;
+      if (frameDelta > 0) {
+        this.lastFrameLossesTotal = frameLossesTotal;
+        this.bucketFramesLost += frameDelta;
+        this.bucketMaxConsecutive = Math.max(
+          this.bucketMaxConsecutive,
+          data.last_consecutive,
+        );
+      }
     }
 
-    const delta = data.total - this.lastTotal;
-    if (delta === 0) {
-      return;
+    if (linkDropsTotal < this.lastLinkDropsTotal) {
+      this.lastLinkDropsTotal = linkDropsTotal;
+      if (linkDropsTotal > 0) {
+        this.bucketLinkDrops += linkDropsTotal;
+      }
+    } else {
+      const linkDelta = linkDropsTotal - this.lastLinkDropsTotal;
+      if (linkDelta > 0) {
+        this.lastLinkDropsTotal = linkDropsTotal;
+        this.bucketLinkDrops += linkDelta;
+      }
     }
-
-    this.lastTotal = data.total;
-    this.bucketFramesLost += delta;
-    this.bucketMaxConsecutive = Math.max(
-      this.bucketMaxConsecutive,
-      data.last_consecutive,
-    );
   }
 
   flush(timestamp: number = Date.now()): EthercatFramesLostSnapshot {
     const framesLost = this.bucketFramesLost;
     const maxConsecutive = framesLost > 0 ? this.bucketMaxConsecutive : 0;
+    const linkDrops = this.bucketLinkDrops;
 
     this.framesLostSeries = this.insertFramesLost(this.framesLostSeries, {
       value: framesLost,
@@ -140,19 +195,26 @@ export class EthercatFramesLostTracker {
         timestamp,
       },
     );
+    this.linkDropsSeries = this.insertLinkDrops(this.linkDropsSeries, {
+      value: linkDrops,
+      timestamp,
+    });
 
-    if (framesLost > 0) {
+    if (framesLost > 0 || linkDrops > 0) {
       this.stats = {
+        ...this.stats,
         peakPerSec: Math.max(this.stats.peakPerSec, framesLost),
         peakConsecutive: Math.max(this.stats.peakConsecutive, maxConsecutive),
         singleFrameGlitchSeconds:
           this.stats.singleFrameGlitchSeconds + (maxConsecutive === 1 ? 1 : 0),
         burstSeconds: this.stats.burstSeconds + (maxConsecutive > 1 ? 1 : 0),
+        linkDropSeconds: this.stats.linkDropSeconds + (linkDrops > 0 ? 1 : 0),
       };
     }
 
     this.bucketFramesLost = 0;
     this.bucketMaxConsecutive = 0;
+    this.bucketLinkDrops = 0;
 
     return this.getSnapshot();
   }
@@ -161,6 +223,7 @@ export class EthercatFramesLostTracker {
     return {
       framesLostPerSec: this.framesLostSeries,
       maxConsecutivePerSec: this.maxConsecutiveSeries,
+      linkDropsPerSec: this.linkDropsSeries,
       stats: this.stats,
     };
   }

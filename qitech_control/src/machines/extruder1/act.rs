@@ -39,6 +39,15 @@ impl<const VARIANT: usize> Machine for Extruder<VARIANT> {
             self.temperature_controller_middle
                 .update(now, relais_ref, temp_sensor_ref);
 
+            if self.mode() == Mode::Extrude && !self.ethercat_all_op.get() {
+                tracing::warn!(
+                    "EtherCAT subdevice left OP while in Extrude mode; stopping screw and falling back to Heat"
+                );
+                self.screw_speed_controller.turn_motor_off();
+                self.screw_speed_controller.reset_pid();
+                self.set_mode_internal(Mode::Heat);
+            }
+
             let is_extruding = self.mode() == Mode::Extrude;
 
             self.screw_speed_controller.update(

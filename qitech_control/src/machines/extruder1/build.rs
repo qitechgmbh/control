@@ -177,6 +177,7 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
             temperature_input,
             serial_interface,
             pressure_sensor,
+            ethercat_all_op: ctx.ethercat_all_op(),
 
             screw_speed_controller,
             temperature_controller_front,

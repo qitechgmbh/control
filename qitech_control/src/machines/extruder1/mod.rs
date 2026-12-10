@@ -5,6 +5,7 @@ pub mod mitsubishi_cs80;
 pub mod screw_speed_controller;
 pub mod temperature_controller;
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -268,6 +269,7 @@ pub struct Extruder<const VARIANT: usize> {
     temperature_input: Rc<RefCell<dyn TemperatureInputDevice>>,
     serial_interface: Rc<RefCell<dyn SerialInterfaceDevice>>,
     pressure_sensor: Rc<RefCell<dyn AnalogInputDevice>>,
+    pub(super) ethercat_all_op: Rc<Cell<bool>>,
 
     // --- components ---
     pub(super) screw_speed_controller: ScrewSpeedController,
@@ -445,8 +447,13 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
         ]
     }
 
-    /// Extrusion is blocked until every heated zone has reached `extrusion.min_temperature`.
+    /// Extrusion is blocked until every heated zone has reached `extrusion.min_temperature`
+    /// and all EtherCAT subdevices are in OP.
     pub fn can_extrude(&self) -> OperationCapability {
+        if !self.ethercat_all_op.get() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
+        }
+
         if self.mode.get() == Mode::Extrude {
             return OperationCapability::Allowed;
         }

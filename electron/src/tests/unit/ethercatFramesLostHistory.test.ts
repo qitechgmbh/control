@@ -14,16 +14,22 @@ describe("EthercatFramesLostTracker", () => {
     const [mcTs, mcVals] = extractDataFromSeries(
       snapshot.maxConsecutivePerSec.long,
     );
+    const [ldTs, ldVals] = extractDataFromSeries(snapshot.linkDropsPerSec.long);
 
     expect(flTs).toEqual([t0 - 1000, t0]);
     expect(flVals).toEqual([0, 0]);
     expect(mcTs).toEqual(flTs);
     expect(mcVals).toEqual([0, 0]);
+    expect(ldTs).toEqual(flTs);
+    expect(ldVals).toEqual([0, 0]);
     expect(snapshot.stats).toEqual({
       peakPerSec: 0,
       peakConsecutive: 0,
       singleFrameGlitchSeconds: 0,
       burstSeconds: 0,
+      linkDropsTotal: 0,
+      linkDropSeconds: 0,
+      rescuedRetriesTotal: 0,
     });
   });
 
@@ -42,14 +48,19 @@ describe("EthercatFramesLostTracker", () => {
     const [, mcVals] = extractDataFromSeries(
       snapshot.maxConsecutivePerSec.long,
     );
+    const [, ldVals] = extractDataFromSeries(snapshot.linkDropsPerSec.long);
 
     expect(flVals).toEqual([0, 0, 0]);
     expect(mcVals).toEqual([0, 0, 0]);
+    expect(ldVals).toEqual([0, 0, 0]);
     expect(snapshot.stats).toEqual({
       peakPerSec: 0,
       peakConsecutive: 0,
       singleFrameGlitchSeconds: 0,
       burstSeconds: 0,
+      linkDropsTotal: 0,
+      linkDropSeconds: 0,
+      rescuedRetriesTotal: 0,
     });
   });
 
@@ -91,6 +102,9 @@ describe("EthercatFramesLostTracker", () => {
       peakConsecutive: 5,
       singleFrameGlitchSeconds: 0,
       burstSeconds: 1,
+      linkDropsTotal: 0,
+      linkDropSeconds: 0,
+      rescuedRetriesTotal: 0,
     });
   });
 
@@ -144,6 +158,66 @@ describe("EthercatFramesLostTracker", () => {
       peakConsecutive: 4,
       singleFrameGlitchSeconds: 2,
       burstSeconds: 1,
+      linkDropsTotal: 0,
+      linkDropSeconds: 0,
+      rescuedRetriesTotal: 0,
+    });
+  });
+
+  it("tracks link drops separately from frame losses including rescued retries", () => {
+    const t0 = 1_700_000_000_000;
+    const tracker = new EthercatFramesLostTracker(t0);
+
+    tracker.recordEvent({
+      total: 0,
+      last_consecutive: 0,
+      last_failed_at: null,
+      frame_losses_total: 0,
+      rescued_retries_total: 0,
+      link_drops_total: 0,
+      carrier_down: false,
+      all_subdevices_operational: true,
+    });
+
+    // Rescued retry increases frame_losses_total without incrementing total or link_drops_total
+    tracker.recordEvent({
+      total: 0,
+      last_consecutive: 0,
+      last_failed_at: t0 + 200,
+      frame_losses_total: 2,
+      rescued_retries_total: 2,
+      link_drops_total: 0,
+      carrier_down: false,
+      all_subdevices_operational: true,
+    });
+    tracker.flush(t0 + 1000);
+
+    // Link drop episode increments link_drops_total while leaving frame_losses_total unchanged
+    tracker.recordEvent({
+      total: 5,
+      last_consecutive: 5,
+      last_failed_at: t0 + 1500,
+      frame_losses_total: 2,
+      rescued_retries_total: 2,
+      link_drops_total: 1,
+      carrier_down: true,
+      all_subdevices_operational: false,
+    });
+    const snapshot = tracker.flush(t0 + 2000);
+
+    const [, flVals] = extractDataFromSeries(snapshot.framesLostPerSec.long);
+    const [, ldVals] = extractDataFromSeries(snapshot.linkDropsPerSec.long);
+
+    expect(flVals).toEqual([0, 0, 2, 0]);
+    expect(ldVals).toEqual([0, 0, 0, 1]);
+    expect(snapshot.stats).toEqual({
+      peakPerSec: 2,
+      peakConsecutive: 0,
+      singleFrameGlitchSeconds: 0,
+      burstSeconds: 0,
+      linkDropsTotal: 1,
+      linkDropSeconds: 1,
+      rescuedRetriesTotal: 2,
     });
   });
 
@@ -224,8 +298,10 @@ describe("EthercatFramesLostTracker", () => {
     const [mcTs, mcVals] = extractDataFromSeries(
       snapshot.maxConsecutivePerSec.long,
     );
+    const [ldTs] = extractDataFromSeries(snapshot.linkDropsPerSec.long);
 
     expect(flTs).toEqual(mcTs);
+    expect(ldTs).toEqual(flTs);
     expect(flVals).toEqual([0, 0, 3, 0]);
     expect(mcVals).toEqual([0, 0, 3, 0]);
   });
@@ -262,6 +338,9 @@ describe("EthercatFramesLostTracker", () => {
         peakConsecutive: 4,
         singleFrameGlitchSeconds: 0,
         burstSeconds: 1,
+        linkDropsTotal: 0,
+        linkDropSeconds: 0,
+        rescuedRetriesTotal: 0,
       });
 
       unsub();

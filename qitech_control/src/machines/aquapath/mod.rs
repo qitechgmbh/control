@@ -1,10 +1,13 @@
+use std::cell::Cell;
 use std::fmt;
+use std::rc::Rc;
 
 use qitech_framework::EnumProperty;
 use qitech_framework::Machine;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
 use qitech_framework::machine::EventEmitter;
+use qitech_framework::machine::OperationCapability;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::units::ThermodynamicTemperature;
 use qitech_framework::units::thermodynamic_temperature::degree_celsius;
@@ -44,6 +47,7 @@ pub struct AquapathV1 {
     left: Reservoir,
     right: Reservoir,
     notice_event_emitter: EventEmitter<NoticeEvent>,
+    ethercat_all_op: Rc<Cell<bool>>,
 }
 
 impl fmt::Display for AquapathV1 {
@@ -59,6 +63,13 @@ impl AquapathV1 {
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
         [&mut self.left, &mut self.right]
+    }
+
+    fn can_enter_auto(&self) -> OperationCapability {
+        if !self.ethercat_all_op.get() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
+        }
+        OperationCapability::Allowed
     }
 
     fn switch_to_standby(&mut self) -> ActResult {

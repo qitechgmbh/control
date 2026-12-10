@@ -47,14 +47,39 @@ pub enum EthercatInterfaceDiscoveryEvent {
 }
 
 // --- ethercat frames lost event ---
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct EthercatFramesLostEvent {
-    /// frames lost since the runtime started
+    /// hard cycle failures since the runtime started
     pub total: u64,
-    /// length of the most recent run of consecutive lost frames
+    /// length of the most recent run of consecutive hard cycle failures
     pub last_consecutive: u32,
-    /// unix timestamp in ms of the report that contained the most recent lost frame
+    /// unix timestamp in ms of the report that contained the most recent disturbance
     pub last_failed_at: Option<i64>,
+    /// lost frames (hard failures + rescued retries) observed while carrier was up
+    pub frame_losses_total: u64,
+    /// frames recovered internally via PDU retries
+    pub rescued_retries_total: u64,
+    /// distinct link-drop episodes where at least one cycle observed carrier_down
+    pub link_drops_total: u64,
+    /// true while the active disturbance episode reports link-down on the NIC
+    pub carrier_down: bool,
+    /// true when all discovered EtherCAT subdevices are currently in OP
+    pub all_subdevices_operational: bool,
+}
+
+impl Default for EthercatFramesLostEvent {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            last_consecutive: 0,
+            last_failed_at: None,
+            frame_losses_total: 0,
+            rescued_retries_total: 0,
+            link_drops_total: 0,
+            carrier_down: false,
+            all_subdevices_operational: true,
+        }
+    }
 }
 
 // --- machines event ---

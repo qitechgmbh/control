@@ -8,19 +8,15 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { DeviceEepromDialog, isDeviceAssigned } from "./DeviceEepromDialog";
 import { getMachineProperties } from "@/machines/properties";
 import { DeviceRoleComponent } from "@/components/DeviceRole";
 import {
   EthercatDevicesEventData,
-  mainNamespaceStore,
   useMainNamespace,
 } from "@/client/mainNamespace";
 import { useBackendConnected } from "@/client/socketioStore";
-import { restartBackendIntoPreop } from "@/helpers/troubleshoot_helpers";
-import { toast } from "sonner";
-import { TouchButton } from "@/components/touch/TouchButton";
 import { EthercatEnabledToggle } from "./EthercatEnabledToggle";
 import { useEthercatFramesLostHistory } from "@/client/ethercatFramesLostHistory";
 import {
@@ -38,7 +34,7 @@ import {
 } from "@/components/ui/table";
 
 const FRAME_SKIPS_GRAPH_CONFIG: GraphConfig = {
-  title: "EtherCAT Frame Skips",
+  title: "EtherCAT Link Drops & Frame Losses",
   icon: "lu:Activity",
   defaultTimeWindow: 60 * 1000,
   exportFilename: "ethercat_frame_skips",
@@ -52,15 +48,30 @@ const FRAME_SKIPS_GRAPH_CONFIG: GraphConfig = {
 const renderIntegerValue = (value: number) =>
   Math.max(0, Math.round(value)).toString();
 
-function EthercatFrameSkipsSection() {
-  const { framesLostPerSec, maxConsecutivePerSec, stats } =
+function EthercatFrameSkipsSection({
+  frameLossesTotal,
+  rescuedRetriesTotal,
+  linkDropsTotal,
+  carrierDown,
+}: {
+  frameLossesTotal: number;
+  rescuedRetriesTotal: number;
+  linkDropsTotal: number;
+  carrierDown: boolean;
+}) {
+  const { framesLostPerSec, maxConsecutivePerSec, linkDropsPerSec, stats } =
     useEthercatFramesLostHistory();
   const syncHook = useGraphSync("ethercat-frames-lost");
   const frameSkipSeries = useMemo(
     () => [
       {
+        newData: linkDropsPerSec,
+        title: "Link Drops",
+        color: "#7c3aed",
+      },
+      {
         newData: framesLostPerSec,
-        title: "Frames Lost / s",
+        title: "Frame Losses (incl. Retries) / s",
         color: "#ef4444",
       },
       {
@@ -69,14 +80,52 @@ function EthercatFrameSkipsSection() {
         color: "#f59e0b",
       },
     ],
-    [framesLostPerSec, maxConsecutivePerSec],
+    [linkDropsPerSec, framesLostPerSec, maxConsecutivePerSec],
   );
 
   return (
     <div className="flex flex-col gap-3">
-      <SectionTitle title="Frame Skips Over Time" />
+      <SectionTitle title="Link Drops & Frame Losses Over Time" />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div
+          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          title="Physical Ethernet link-drop episodes detected via NIC carrier=0"
+        >
+          <div className="text-xs font-medium text-neutral-500">Link Drops</div>
+          <div
+            className={`mt-0.5 font-mono text-lg font-bold ${
+              linkDropsTotal > 0 || carrierDown
+                ? "text-purple-700"
+                : "text-neutral-900"
+            }`}
+          >
+            {linkDropsTotal}
+          </div>
+          {carrierDown && (
+            <div className="text-[11px] font-semibold text-red-600">
+              Link Down
+            </div>
+          )}
+        </div>
+        <div
+          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          title="Lost frames while Ethernet link stayed up, including frames recovered by internal 25 ms PDU retries"
+        >
+          <div className="text-xs font-medium text-neutral-500">
+            Frame Losses (incl. Retries)
+          </div>
+          <div
+            className={`mt-0.5 font-mono text-lg font-bold ${
+              frameLossesTotal > 0 ? "text-red-600" : "text-neutral-900"
+            }`}
+          >
+            {frameLossesTotal}
+          </div>
+          <div className="text-[11px] text-neutral-500">
+            {rescuedRetriesTotal} rescued retries
+          </div>
+        </div>
         <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs">
           <div className="text-xs font-medium text-neutral-500">Peak Rate</div>
           <div className="mt-0.5 font-mono text-lg font-bold text-neutral-900">
@@ -93,7 +142,7 @@ function EthercatFrameSkipsSection() {
         </div>
         <div
           className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
-          title="Seconds where max consecutive skips stayed at 1 (typical for isolated scheduler jitter / false positives)"
+          title="Seconds where max consecutive skips stayed at 1 (typical for isolated scheduler jitter)"
         >
           <div className="text-xs font-medium text-neutral-500">
             Isolated Glitches (1 consec.)
@@ -104,7 +153,7 @@ function EthercatFrameSkipsSection() {
         </div>
         <div
           className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
-          title="Seconds with 2 or more consecutive frames lost (sustained drops or link loss)"
+          title="Seconds with 2 or more consecutive frames lost"
         >
           <div className="text-xs font-medium text-neutral-500">
             Consecutive Bursts (&gt;1)
@@ -241,10 +290,8 @@ export function EthercatPage() {
     ethercatFramesLost,
     ethercatInterfaceDiscovery,
     isIntentionalPreop,
-    lastEthercatDisconnectError,
   } = useMainNamespace();
   const backendConnected = useBackendConnected();
-  const [isRestartPreopLoading, setIsRestartPreopLoading] = useState(false);
   const etherCatState = ethercatState?.data?.State;
   const data = useMemo(() => {
     return ethercatDevices?.data?.Done?.devices || [];
@@ -261,22 +308,13 @@ export function EthercatPage() {
     getCoreRowModel: getCoreRowModel(),
   });
 
-  const handleRestartBackendIntoPreop = async () => {
-    setIsRestartPreopLoading(true);
-    try {
-      const result = await restartBackendIntoPreop();
-      if (result.success) {
-        mainNamespaceStore.setState({ isIntentionalPreop: true });
-        toast.success("Backend restarted into Preop mode");
-      } else {
-        toast.error(`Failed to restart into Preop: ${result.error}`);
-      }
-    } catch (error) {
-      toast.error(`Failed to restart into Preop: ${error}`);
-    } finally {
-      setIsRestartPreopLoading(false);
-    }
-  };
+  const frameLossesTotal = ethercatFramesLost?.data.frame_losses_total ?? 0;
+  const rescuedRetriesTotal =
+    ethercatFramesLost?.data.rescued_retries_total ?? 0;
+  const linkDropsTotal = ethercatFramesLost?.data.link_drops_total ?? 0;
+  const carrierDown = ethercatFramesLost?.data.carrier_down ?? false;
+  const allSubdevicesOperational =
+    ethercatFramesLost?.data.all_subdevices_operational ?? true;
 
   return (
     <Page className="pb-24">
@@ -308,26 +346,56 @@ export function EthercatPage() {
                       : etherCatState === "preop"
                         ? "bg-yellow-400"
                         : etherCatState === "op"
-                          ? "bg-green-400"
+                          ? allSubdevicesOperational
+                            ? "bg-green-400"
+                            : "bg-amber-500"
                           : "bg-neutral-400"
                   }`}
                 />
                 <span className="text-xs text-neutral-500">
-                  {!backendConnected ? "disconnected" : etherCatState}
+                  {!backendConnected
+                    ? "disconnected"
+                    : etherCatState === "op" && !allSubdevicesOperational
+                      ? "op (subdevice recovering)"
+                      : etherCatState}
                 </span>
               </div>
             </TableCell>
           </TableRow>
           <TableRow>
-            <TableHead>Total Frames Lost</TableHead>
+            <TableHead>Link Drops</TableHead>
             <TableCell
               className={
-                ethercatFramesLost && ethercatFramesLost.data.total > 0
-                  ? "font-bold text-red-600"
+                linkDropsTotal > 0 || carrierDown
+                  ? "font-bold text-purple-700"
                   : undefined
               }
             >
-              <Value value={ethercatFramesLost?.data.total} />
+              <div className="flex items-center gap-2">
+                <Value value={linkDropsTotal} />
+                {carrierDown && (
+                  <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
+                    Link Down
+                  </span>
+                )}
+              </div>
+            </TableCell>
+          </TableRow>
+          <TableRow>
+            <TableHead>Frame Losses (incl. Retries)</TableHead>
+            <TableCell
+              className={
+                frameLossesTotal > 0 ? "font-bold text-red-600" : undefined
+              }
+            >
+              <div className="flex items-center gap-2">
+                <Value value={frameLossesTotal} />
+                {rescuedRetriesTotal > 0 && (
+                  <span className="text-xs font-normal text-neutral-500">
+                    ({rescuedRetriesTotal} rescued)
+                  </span>
+                )}
+              </div>
             </TableCell>
           </TableRow>
           <TableRow>
@@ -349,26 +417,12 @@ export function EthercatPage() {
         </TableBody>
       </Table>
 
-      {lastEthercatDisconnectError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-red-900 shadow-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold">
-              EtherCAT Runtime Stopped
-            </span>
-            <span className="font-mono text-xs text-red-700">
-              {new Date(lastEthercatDisconnectError.ts).toLocaleString()}
-            </span>
-          </div>
-          <p className="mt-1 text-sm text-red-800">
-            {lastEthercatDisconnectError.message}
-          </p>
-        </div>
-      )}
-
-      <EthercatFrameSkipsSection />
+      <EthercatFrameSkipsSection
+        frameLossesTotal={frameLossesTotal}
+        rescuedRetriesTotal={rescuedRetriesTotal}
+        linkDropsTotal={linkDropsTotal}
+        carrierDown={carrierDown}
+      />
 
       <SectionTitle title="SubDevices" />
       <p>
