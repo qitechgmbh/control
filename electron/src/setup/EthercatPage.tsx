@@ -72,16 +72,25 @@ function EthercatFrameSkipsSection({
       },
       {
         newData: framesLostPerSec,
-        title: "Frame Losses (incl. Retries) / s",
+        title: "Frame Losses (incl. Retries)",
         color: "#ef4444",
+        headerValue: frameLossesTotal,
       },
       {
         newData: maxConsecutivePerSec,
         title: "Max Consecutive",
         color: "#f59e0b",
+        headerValue: stats.peakConsecutive,
       },
     ],
-    [linkDropsPerSec, linkDropsTotal, framesLostPerSec, maxConsecutivePerSec],
+    [
+      linkDropsPerSec,
+      linkDropsTotal,
+      framesLostPerSec,
+      frameLossesTotal,
+      maxConsecutivePerSec,
+      stats.peakConsecutive,
+    ],
   );
 
   return (
