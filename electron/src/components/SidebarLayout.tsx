@@ -1,5 +1,4 @@
 import { OutsideCorner } from "@/components/OutsideCorner";
-import { EthercatDisturbanceBanner } from "@/components/EthercatDisturbanceBanner";
 import {
   useErroredMachines,
   useLinkLostMachines,
@@ -252,7 +251,6 @@ export function SidebarLayout() {
         </div>
       </div>
       <div className="ml-48" ref={outletRef}>
-        <EthercatDisturbanceBanner />
         <Outlet />
       </div>
     </SidebarlessWidthContext.Provider>

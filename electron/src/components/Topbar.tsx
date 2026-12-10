@@ -2,11 +2,17 @@
 import React, { Fragment } from "react";
 import { OutsideCorner } from "./OutsideCorner";
 import { BackButton } from "./BackButton";
-import { Link, Outlet } from "@tanstack/react-router";
+import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useOnSubpath } from "@/lib/useOnSubpath";
 import { Icon, IconName } from "./Icon";
 import { FullscreenButton } from "./FullscreenButton";
 import { useSidebarlessWidth } from "./SidebarLayout";
+import {
+  EthercatDisconnectOverlay,
+  EthercatDisturbanceBanner,
+  shouldLockMachinePageForEthercatDisconnect,
+  useEthercatDisturbanceState,
+} from "./EthercatDisturbanceBanner";
 
 export type TopbarItemContent = {
   link: string;
@@ -40,6 +46,16 @@ type TopbarProps = {
 
 export function Topbar({ items, pathname }: TopbarProps) {
   const sidebarlessWidth = useSidebarlessWidth();
+  const currentPathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const { isIntentionalPreop, hasOutOfOp } = useEthercatDisturbanceState();
+  const isContentLocked = shouldLockMachinePageForEthercatDisconnect(
+    currentPathname,
+    isIntentionalPreop,
+    hasOutOfOp,
+  );
+
   return (
     <div className="flex h-screen w-full flex-col">
       <div
@@ -69,8 +85,22 @@ export function Topbar({ items, pathname }: TopbarProps) {
         <FullscreenButton />
       </div>
 
-      <div className="mt-18 h-full overflow-y-auto">
-        <Outlet />
+      <div className="mt-18 flex min-h-0 flex-1 flex-col">
+        <EthercatDisturbanceBanner />
+        <div className="relative min-h-0 flex-1">
+          <div
+            className={`h-full overflow-y-auto transition-[filter,opacity] duration-150 ${
+              isContentLocked
+                ? "pointer-events-none opacity-70 blur-[2px] select-none"
+                : ""
+            }`}
+            aria-hidden={isContentLocked || undefined}
+            inert={isContentLocked || undefined}
+          >
+            <Outlet />
+          </div>
+          {isContentLocked && <EthercatDisconnectOverlay />}
+        </div>
       </div>
     </div>
   );

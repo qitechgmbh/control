@@ -1,1006 +1,1209 @@
+#!/usr/bin/env node
+/**
+ * Generates the official QiTech Control Setup & Troubleshooting Manuals (DE & EN)
+ * in the V1.0 corporate layout and saves them to:
+ *   electron/public/manuals/setup/de.pdf
+ *   electron/public/manuals/setup/en.pdf
+ *
+ * Uses local Google Chrome / Chromium headless (`--print-to-pdf`) so Chrome embeds
+ * real clickable PDF outlines (`getOutline()`) for the Electron PdfManual sidebar.
+ *
+ * Usage:
+ *   node electron/scripts/generate-setup-manual.mjs
+ */
+
+import { chromium } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUTPUT_DIR = path.resolve(__dirname, "../public/manuals/setup");
-const ASSETS_DIR = path.resolve(__dirname, "assets");
+const OUT_DIR = path.resolve(__dirname, "../public/manuals/setup");
+const ASSETS_DIR = path.resolve(__dirname, "assets/v1");
 
-function loadAssetDataUri(filename) {
-  const fullPath = path.join(ASSETS_DIR, filename);
-  const bytes = fs.readFileSync(fullPath);
-  return `data:image/jpeg;base64,${bytes.toString("base64")}`;
-}
-
-const GOOD_CONNECTOR_IMG = loadAssetDataUri("connector-good.jpg");
-const BAD_CONNECTOR_IMG = loadAssetDataUri("connector-bad.jpg");
-
-const SHARED_STYLES = `
-  @page {
-    size: A4;
-    margin: 15mm 15mm 17mm 15mm;
-  }
-
-  * {
-    box-sizing: border-box;
-  }
-
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    color: #18181b;
-    font-size: 9.8pt;
-    line-height: 1.48;
-    margin: 0;
-  }
-
-  .cover {
-    border-bottom: 2.5px solid #18181b;
-    padding-bottom: 12px;
-    margin-bottom: 18px;
-  }
-
-  .brand {
-    font-size: 8.5pt;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: #52525b;
-    margin-bottom: 5px;
-  }
-
-  .doc-title {
-    font-size: 20pt;
-    font-weight: 700;
-    line-height: 1.18;
-    margin: 0 0 6px 0;
-    color: #09090b;
-  }
-
-  .subtitle {
-    font-size: 10.2pt;
-    color: #3f3f46;
-    margin: 0;
-  }
-
-  .meta {
-    margin-top: 9px;
-    font-size: 8.5pt;
-    color: #52525b;
-    display: flex;
-    gap: 18px;
-  }
-
-  h1 {
-    font-size: 13.5pt;
-    margin: 20px 0 8px 0;
-    padding-bottom: 4px;
-    border-bottom: 1.5px solid #e4e4e7;
-    color: #09090b;
-    break-after: avoid;
-    page-break-after: avoid;
-  }
-
-  h2 {
-    font-size: 10.6pt;
-    margin: 14px 0 5px 0;
-    color: #18181b;
-    break-after: avoid;
-    page-break-after: avoid;
-  }
-
-  p {
-    margin: 0 0 8px 0;
-  }
-
-  ul, ol {
-    margin: 4px 0 10px 0;
-    padding-left: 18px;
-  }
-
-  li {
-    margin-bottom: 4px;
-  }
-
-  .pill {
-    display: inline-block;
-    font-size: 8.6pt;
-    font-weight: 600;
-    background: #f4f4f5;
-    border: 1px solid #d4d4d8;
-    border-radius: 4px;
-    padding: 0 5px;
-    color: #18181b;
-  }
-
-  .callout {
-    border-left: 4px solid #2563eb;
-    background: #eff6ff;
-    padding: 10px 13px;
-    margin: 12px 0 14px 0;
-    border-radius: 0 6px 6px 0;
-    break-inside: avoid;
-  }
-
-  .callout.warn {
-    border-left-color: #d97706;
-    background: #fffbeb;
-  }
-
-  .callout.danger {
-    border-left-color: #dc2626;
-    background: #fef2f2;
-  }
-
-  .callout.good {
-    border-left-color: #16a34a;
-    background: #f0fdf4;
-  }
-
-  .callout-title {
-    font-weight: 700;
-    margin-bottom: 3px;
-    font-size: 9.6pt;
-  }
-
-  .machine-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin: 10px 0 14px 0;
-    break-inside: avoid;
-  }
-
-  .machine-card {
-    border: 1px solid #d4d4d8;
-    border-radius: 8px;
-    background: #fafafa;
-    padding: 10px 11px;
-  }
-
-  .machine-card-name {
-    font-size: 10.2pt;
-    font-weight: 700;
-    color: #09090b;
-    margin-bottom: 6px;
-  }
-
-  .mode-flow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 7px;
-    font-size: 8.5pt;
-    font-weight: 600;
-  }
-
-  .mode-from {
-    background: #e4e4e7;
-    color: #27272a;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }
-
-  .mode-to {
-    background: #fef3c7;
-    border: 1px solid #f59e0b;
-    color: #92400e;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }
-
-  .machine-card p {
-    font-size: 8.7pt;
-    color: #3f3f46;
-    margin: 0;
-    line-height: 1.4;
-  }
-
-  /* Visual UI mockups inside PDF */
-  .ui-frame {
-    border: 1px solid #d4d4d8;
-    border-radius: 10px;
-    background: #f8fafc;
-    padding: 11px 12px;
-    margin: 10px 0 13px 0;
-    break-inside: avoid;
-  }
-
-  .ui-caption {
-    font-size: 8.3pt;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: #52525b;
-    margin-bottom: 7px;
-  }
-
-  .banner-mock {
-    border-radius: 8px;
-    padding: 10px 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .banner-mock.red {
-    border: 1.5px solid #fca5a5;
-    background: #fef2f2;
-    color: #7f1d1d;
-  }
-
-  .banner-mock.green {
-    border: 1.5px solid #86efac;
-    background: #f0fdf4;
-    color: #14532d;
-  }
-
-  .banner-mock-title {
-    font-weight: 700;
-    font-size: 9.4pt;
-    margin-bottom: 2px;
-  }
-
-  .banner-mock-text {
-    font-size: 8.5pt;
-    margin: 0;
-    opacity: 0.92;
-  }
-
-  .mock-btn {
-    flex-shrink: 0;
-    background: #ffffff;
-    border: 1px solid #d4d4d8;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #18181b;
-  }
-
-  .sidebar-demo {
-    display: flex;
-    gap: 14px;
-    align-items: center;
-  }
-
-  .sidebar-mock {
-    width: 175px;
-    flex-shrink: 0;
-    background: #e4e4e7;
-    border-radius: 8px;
-    padding: 8px;
-  }
-
-  .sidebar-logo {
-    text-align: center;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    font-size: 10pt;
-    margin-bottom: 7px;
-    color: #18181b;
-  }
-
-  .sidebar-item-lost {
-    border: 1.5px solid #f59e0b;
-    background: #fffbeb;
-    color: #78350f;
-    border-radius: 6px;
-    padding: 6px 8px;
-    text-align: center;
-    margin-bottom: 6px;
-  }
-
-  .sidebar-item-lost .top {
-    font-weight: 700;
-    font-size: 8.5pt;
-  }
-
-  .sidebar-item-lost .sub {
-    font-size: 7.6pt;
-    color: #92400e;
-  }
-
-  .sidebar-item-plain {
-    background: #f4f4f5;
-    border-radius: 6px;
-    padding: 6px 8px;
-    text-align: center;
-    font-size: 8.5pt;
-    color: #3f3f46;
-  }
-
-  /* Connector photo comparison */
-  .photo-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    margin: 10px 0 14px 0;
-    break-inside: avoid;
-  }
-
-  .photo-card {
-    border-radius: 10px;
-    overflow: hidden;
-    border: 1.5px solid #d4d4d8;
-    background: #ffffff;
-  }
-
-  .photo-card.good {
-    border-color: #22c55e;
-  }
-
-  .photo-card.caution {
-    border-color: #f59e0b;
-  }
-
-  .photo-card img {
-    width: 100%;
-    height: 205px;
-    object-fit: cover;
-    display: block;
-  }
-
-  .photo-badge {
-    display: inline-block;
-    font-size: 8pt;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 999px;
-    margin-bottom: 5px;
-  }
-
-  .photo-badge.good {
-    background: #dcfce7;
-    color: #166534;
-  }
-
-  .photo-badge.caution {
-    background: #fef3c7;
-    color: #92400e;
-  }
-
-  .photo-body {
-    padding: 10px 12px 12px 12px;
-  }
-
-  .photo-title {
-    font-size: 9.9pt;
-    font-weight: 700;
-    margin: 0 0 5px 0;
-    color: #09090b;
-  }
-
-  .photo-body p {
-    font-size: 8.8pt;
-    color: #3f3f46;
-    margin: 0;
-    line-height: 1.44;
-  }
-
-  /* Step flow for log export */
-  .step-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin: 10px 0 14px 0;
-    break-inside: avoid;
-  }
-
-  .step-card {
-    border: 1px solid #d4d4d8;
-    border-radius: 8px;
-    background: #ffffff;
-    padding: 10px 11px;
-  }
-
-  .step-num {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 999px;
-    background: #18181b;
-    color: #ffffff;
-    font-size: 8.8pt;
-    font-weight: 700;
-    margin-bottom: 6px;
-  }
-
-  .step-title {
-    font-weight: 700;
-    font-size: 9.4pt;
-    margin-bottom: 4px;
-    color: #09090b;
-  }
-
-  .step-card p {
-    font-size: 8.6pt;
-    color: #3f3f46;
-    margin: 0;
-    line-height: 1.4;
-  }
-
-  .export-ui {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .tab-bar {
-    display: flex;
-    gap: 6px;
-    background: #e4e4e7;
-    padding: 4px;
-    border-radius: 7px;
-    font-size: 8.3pt;
-  }
-
-  .tab-item {
-    padding: 3px 8px;
-    border-radius: 5px;
-    color: #52525b;
-  }
-
-  .tab-item.active {
-    background: #ffffff;
-    color: #09090b;
-    font-weight: 700;
-  }
-
-  .arrow {
-    color: #71717a;
-    font-weight: 700;
-  }
-
-  .export-btn-mock {
-    background: #18181b;
-    color: #ffffff;
-    border-radius: 6px;
-    padding: 5px 11px;
-    font-size: 8.5pt;
-    font-weight: 600;
-  }
-
-  .section-break {
-    page-break-before: always;
-    break-before: page;
-  }
-`;
-
-function renderDocument({ lang, brand, title, subtitle, meta, bodyHtml }) {
-  return `<!DOCTYPE html>
-<html lang="${lang}">
-<head>
-  <meta charset="utf-8" />
-  <title>${title}</title>
-  <style>${SHARED_STYLES}</style>
-</head>
-<body>
-  <div class="cover">
-    <div class="brand">${brand}</div>
-    <div class="doc-title">${title}</div>
-    <p class="subtitle">${subtitle}</p>
-    <div class="meta">${meta.map((item) => `<span>${item}</span>`).join("")}</div>
-  </div>
-  ${bodyHtml}
-</body>
-</html>`;
-}
-
-const ENGLISH_DOC = {
-  lang: "en",
-  brand: "QiTech Control — Operator Guide",
-  title: "Setup, Connection Safety & Support Guide",
-  subtitle:
-    "Practical operator guide explaining how machines react to connection interruptions, what on-screen messages mean, how to check connectors, and how to export logs for QiTech Support.",
-  meta: ["Audience: Machine Operators", "Section: Setup", "Language: English"],
-  bodyHtml: `
-  <h1>1. Machine Safety Behavior on Connection Loss</h1>
-  <p>
-    QiTech Control continuously monitors the connection to every attached machine. Very brief disturbances are
-    absorbed automatically without interrupting production. If the connection is interrupted longer, active
-    machines immediately switch to a defined safe state to protect material and operators.
-  </p>
-
-  <h2>1.1 Automatic Safe Fallback States</h2>
-  <div class="machine-grid">
-    <div class="machine-card">
-      <div class="machine-card-name">Winder</div>
-      <div class="mode-flow">
-        <span class="mode-from">Hold / Pull / Wind</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Standby</span>
-      </div>
-      <p>All drives stop and switch off immediately so filament cannot wrap or snap uncontrolled.</p>
-    </div>
-    <div class="machine-card">
-      <div class="machine-card-name">Extruder</div>
-      <div class="mode-flow">
-        <span class="mode-from">Extrude</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Heat</span>
-      </div>
-      <p>The screw motor stops immediately while heating stays controlled to keep the melt ready.</p>
-    </div>
-    <div class="machine-card">
-      <div class="machine-card-name">Aquapath</div>
-      <div class="mode-flow">
-        <span class="mode-from">Auto</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Standby</span>
-      </div>
-      <p>Both cooling loops pause safely in Standby until restarted manually.</p>
-    </div>
-  </div>
-
-  <div class="callout danger">
-    <div class="callout-title">No Automatic Restart of Motion</div>
-    A machine never starts moving or extruding on its own after a connection returns. Once the connection is
-    stable again, check the machine and restart the desired mode manually.
-  </div>
-
-  <h2>1.2 Short vs. Long Interruptions</h2>
-  <ul>
-    <li>
-      <strong>Interruption up to 30 seconds (with machine power on):</strong> Your machines remain visible in
-      the sidebar. As soon as the cable is seated again, the system reconnects automatically without restarting
-      the control software — wait for the green ready banner and start manually.
-    </li>
-    <li>
-      <strong>Interruption longer than 30 seconds (or machine powered off):</strong> The control service stops
-      the active bus session cleanly and marks the affected machines in the sidebar as
-      <span class="pill">&lt;Machine&gt; (Link Lost)</span> so you can reconnect with a single tap.
-    </li>
-  </ul>
-
-  <h1 class="section-break">2. Status Messages and Reconnecting</h1>
-  <p>
-    Whenever a connection issue happens, a clear banner appears at the top of the screen telling you what
-    occurred and what you can do next.
-  </p>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Red Warning Banner — Connection Interrupted / Machine Start Locked</div>
-    <div class="banner-mock red">
-      <div>
-        <div class="banner-mock-title">&#9888; EtherCAT Link Drop (Cable / Connector)</div>
-        <p class="banner-mock-text">
-          Physical Ethernet link dropped. Check connectors and cabling. Active machines switched to safe
-          Standby / Heat mode. Machine start stays locked until all modules are ready again.
-        </p>
-      </div>
-      <div class="mock-btn">&#8635; Reconnect</div>
-    </div>
-  </div>
-
-  <ul>
-    <li>
-      <strong>Link Drop (Cable / Connector):</strong> The cable connection was physically interrupted (for
-      example, a loose plug, bumped cable, or missing power at the machine).
-    </li>
-    <li>
-      <strong>Frame Losses:</strong> The cable stayed plugged in, but data packets were disturbed on the line
-      (for example, due to an unstable connector or electrical interference).
-    </li>
-  </ul>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Green Ready Banner — Safe to Restart Manually</div>
-    <div class="banner-mock green">
-      <div>
-        <div class="banner-mock-title">&#10003; Connection Restored</div>
-        <p class="banner-mock-text">
-          Terminals ready again (OP) — machine can be started manually.
-        </p>
-      </div>
-      <div class="mock-btn">&times; Dismiss</div>
-    </div>
-  </div>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Sidebar After &gt; 30 Seconds Disconnected — One-Tap Reconnect</div>
-    <div class="sidebar-demo">
-      <div class="sidebar-mock">
-        <div class="sidebar-logo">QITECH</div>
-        <div class="sidebar-item-lost">
-          <div class="top">Winder (Link Lost)</div>
-          <div class="sub">Click to reconnect</div>
-        </div>
-        <div class="sidebar-item-plain">Setup</div>
-      </div>
-      <div>
-        <p>
-          If a machine was disconnected for more than 30 seconds, it stays visible in the sidebar as
-          <span class="pill">(Link Lost)</span>. Check the cable and power first, then tap the machine entry
-          once (or press <span class="pill">Reconnect</span> in the banner) to re-establish the connection.
-        </p>
-        <p style="margin-bottom:0;color:#52525b;font-size:8.8pt;">
-          Optional: Under <span class="pill">Setup &rarr; EtherCAT</span> you can also see at a glance whether
-          cable interruptions (<em>Link Drops</em>) or short line disturbances (<em>Frame Losses</em>) occurred.
-        </p>
-      </div>
-    </div>
-  </div>
-
-  <h1 class="section-break">3. Connectors and Cabling</h1>
-  <p>
-    Most unexpected connection stops are caused by mechanical movement at the panel connector or patch cable.
-    Both connector variants shown below can be found on QiTech machines:
-  </p>
-
-  <div class="photo-grid">
-    <div class="photo-card good">
-      <img src="${GOOD_CONNECTOR_IMG}" alt="Recommended metal-shielded RJ45 panel connector" />
-      <div class="photo-body">
-        <span class="photo-badge good">Very Reliable</span>
-        <div class="photo-title">Variant A — Metal-Shielded Socket</div>
-        <p>
-          Recognizable by the silver metal housing inside the RJ45 opening. This connector provides very stable
-          mechanical guidance and reliably achieves trouble-free operation.
-        </p>
-      </div>
-    </div>
-    <div class="photo-card caution">
-      <img src="${BAD_CONNECTOR_IMG}" alt="Alternative black CAT.6 RJ45 panel connector" />
-      <div class="photo-body">
-        <span class="photo-badge caution">Check Fit if Issues Occur</span>
-        <div class="photo-title">Variant B — Black "CAT.6" Panel Coupler</div>
-        <p>
-          This connector should generally work as well. However, if you experience repeated interruptions or
-          connection warnings, it often helps to firmly reseat the plug and secure the cable against tension or
-          vibration.
-        </p>
-      </div>
-    </div>
-  </div>
-
-  <h2>3.1 Quick Mechanical Check</h2>
-  <ul>
-    <li><strong>Seat plugs firmly:</strong> Press the network plug in until the latch clicks audibly.</li>
-    <li><strong>Relieve cable strain:</strong> Make sure hanging cables do not pull sideways on the panel socket; fix the cable near the housing with a clip or cable tie if needed.</li>
-    <li><strong>Check machine power:</strong> Verify that the affected machine is powered on and its status LEDs are lit.</li>
-  </ul>
-
-  <div class="callout good">
-    <div class="callout-title">Need a Replacement Connector?</div>
-    If Variant B continues to cause connection interruptions despite careful seating and strain relief, please
-    contact <strong>QiTech Support</strong> — we will gladly provide a replacement connector.
-  </div>
-
-  <h1 class="section-break">4. Exporting Diagnostic Logs and Contacting Support</h1>
-  <p>
-    If a problem repeats or you are unsure about the cause, you do <strong>not</strong> need to inspect graphs
-    or diagnose technical details yourself. Simply export the diagnostic logs and send the file to QiTech Support.
-  </p>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Where to Find Log Export on the Panel</div>
-    <div class="export-ui">
-      <div class="tab-bar">
-        <span class="tab-item">EtherCAT</span>
-        <span class="tab-item">Machines</span>
-        <span class="tab-item active">Troubleshoot</span>
-        <span class="tab-item">Manual</span>
-      </div>
-      <span class="arrow">&rarr;</span>
-      <span class="export-btn-mock">&#8681; Export Logs</span>
-    </div>
-  </div>
-
-  <div class="step-grid">
-    <div class="step-card">
-      <div class="step-num">1</div>
-      <div class="step-title">Insert USB Drive</div>
-      <p>Plug a USB flash drive into the HMI panel so the log archive is saved directly onto it.</p>
-    </div>
-    <div class="step-card">
-      <div class="step-num">2</div>
-      <div class="step-title">Tap "Export Logs"</div>
-      <p>Open <span class="pill">Setup &rarr; Troubleshoot</span> and press <span class="pill">Export Logs</span>. Wait for the confirmation message.</p>
-    </div>
-    <div class="step-card">
-      <div class="step-num">3</div>
-      <div class="step-title">Send to QiTech Support</div>
-      <p>Send the saved archive to QiTech Support along with a short note on which machine stopped and approximately when.</p>
-    </div>
-  </div>
-
-  <div class="callout">
-    <div class="callout-title">Helpful Tip When Contacting Support</div>
-    A quick photo of the error banner on screen (or the connector on the affected machine) together with the
-    exported log archive helps our team resolve your issue as fast as possible.
-  </div>
-`,
-};
-
-const GERMAN_DOC = {
-  lang: "de",
-  brand: "QiTech Control — Bediener-Handbuch",
-  title: "Setup-, Verbindungssicherheits- & Support-Handbuch",
-  subtitle:
-    "Praxishandbuch für Maschinenbediener: wie Maschinen auf Verbindungsstörungen reagieren, was Meldungen auf dem Bildschirm bedeuten, worauf bei Steckverbindern zu achten ist und wie Logs für den Support exportiert werden.",
-  meta: ["Zielgruppe: Maschinenbediener", "Bereich: Setup", "Sprache: Deutsch"],
-  bodyHtml: `
-  <h1>1. Sicherheitsverhalten bei Verbindungsstörungen</h1>
-  <p>
-    QiTech Control überwacht die Verbindung zu jeder angeschlossenen Maschine laufend. Sehr kurze Störungen
-    werden automatisch abgefangen, ohne den Betrieb zu unterbrechen. Dauert eine Unterbrechung länger, wechseln
-    aktive Maschinen sofort in einen sicheren Zustand, um Material und Bediener zu schützen.
-  </p>
-
-  <h2>1.1 Automatische sichere Rückfallzustände</h2>
-  <div class="machine-grid">
-    <div class="machine-card">
-      <div class="machine-card-name">Winder</div>
-      <div class="mode-flow">
-        <span class="mode-from">Hold / Pull / Wind</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Standby</span>
-      </div>
-      <p>Alle Antriebe stoppen sofort und schalten ab, damit sich kein Filament unkontrolliert aufwickelt oder reißt.</p>
-    </div>
-    <div class="machine-card">
-      <div class="machine-card-name">Extruder</div>
-      <div class="mode-flow">
-        <span class="mode-from">Extrude</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Heat</span>
-      </div>
-      <p>Der Schneckenantrieb stoppt sofort, während die Heizung weiter geregelt bleibt und die Schmelze warm hält.</p>
-    </div>
-    <div class="machine-card">
-      <div class="machine-card-name">Aquapath</div>
-      <div class="mode-flow">
-        <span class="mode-from">Auto</span>
-        <span>&rarr;</span>
-        <span class="mode-to">Standby</span>
-      </div>
-      <p>Beide Kreisläufe pausieren sicher im Standby, bis sie bewusst neu gestartet werden.</p>
-    </div>
-  </div>
-
-  <div class="callout danger">
-    <div class="callout-title">Kein automatisches Wiederanlaufen</div>
-    Eine Maschine startet nach einer Störung niemals von selbst wieder los. Sobald die Verbindung wieder steht,
-    prüfen Sie kurz die Maschine und starten den gewünschten Modus wieder manuell.
-  </div>
-
-  <h2>1.2 Kurze vs. längere Unterbrechungen</h2>
-  <ul>
-    <li>
-      <strong>Unterbrechung bis 30 Sekunden (Maschine bleibt eingeschaltet):</strong> Ihre Maschinen bleiben in
-      der Seitenleiste sichtbar. Sobald das Kabel wieder richtig sitzt, verbindet sich das System automatisch
-      und ohne Neustart weiter — warten Sie auf das grüne Bereitschaftsbanner und starten Sie manuell.
-    </li>
-    <li>
-      <strong>Unterbrechung länger als 30 Sekunden (oder Maschine ausgeschaltet):</strong> Die Steuerung beendet
-      die Sitzung sauber und zeigt die betroffenen Maschinen in der Seitenleiste als
-      <span class="pill">&lt;Maschine&gt; (Link Lost)</span> an, sodass Sie mit einem Klick neu verbinden können.
-    </li>
-  </ul>
-
-  <h1 class="section-break">2. Statusmeldungen und Wiederverbindung</h1>
-  <p>
-    Tritt eine Verbindungsstörung auf, erscheint oben auf dem Bildschirm ein klarer Hinweis, der die Ursache
-    und den nächsten Schritt beschreibt.
-  </p>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Rotes Warnbanner — Verbindung gestört / Maschinenstart gesperrt</div>
-    <div class="banner-mock red">
-      <div>
-        <div class="banner-mock-title">&#9888; EtherCAT Link Drop (Cable / Connector)</div>
-        <p class="banner-mock-text">
-          Die Kabelverbindung wurde unterbrochen. Stecker und Kabel prüfen. Aktive Maschinen sind sicher in
-          Standby / Heat gewechselt. Der Start bleibt gesperrt, bis alle Module wieder bereit sind.
-        </p>
-      </div>
-      <div class="mock-btn">&#8635; Reconnect</div>
-    </div>
-  </div>
-
-  <ul>
-    <li>
-      <strong>Link Drop (Kabel / Stecker):</strong> Die physische Kabelverbindung wurde unterbrochen (z.&nbsp;B.
-      lockerer Stecker, angestoßenes Kabel oder fehlende Stromversorgung an der Maschine).
-    </li>
-    <li>
-      <strong>Frame Losses (Verbindungsstörung):</strong> Das Kabel war eingesteckt, aber Datenpakete auf der
-      Leitung wurden gestört (z.&nbsp;B. durch einen unruhigen Steckkontakt oder äußere Störeinflüsse).
-    </li>
-  </ul>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Grünes Bereitschaftsbanner — Maschine kann wieder manuell gestartet werden</div>
-    <div class="banner-mock green">
-      <div>
-        <div class="banner-mock-title">&#10003; Verbindung wiederhergestellt</div>
-        <p class="banner-mock-text">
-          Klemmen wieder bereit (OP) — Maschine kann manuell gestartet werden.
-        </p>
-      </div>
-      <div class="mock-btn">&times; Dismiss</div>
-    </div>
-  </div>
-
-  <div class="ui-frame">
-    <div class="ui-caption">Seitenleiste nach &gt; 30 Sekunden Trennung — Wiederverbindung per Klick</div>
-    <div class="sidebar-demo">
-      <div class="sidebar-mock">
-        <div class="sidebar-logo">QITECH</div>
-        <div class="sidebar-item-lost">
-          <div class="top">Winder (Link Lost)</div>
-          <div class="sub">Click to reconnect</div>
-        </div>
-        <div class="sidebar-item-plain">Setup</div>
-      </div>
-      <div>
-        <p>
-          War eine Maschine länger als 30 Sekunden getrennt, bleibt sie in der Seitenleiste als
-          <span class="pill">(Link Lost)</span> sichtbar. Prüfen Sie zuerst Kabel und Stromversorgung und
-          tippen Sie dann einmal auf den Eintrag (oder auf <span class="pill">Reconnect</span> im Banner).
-        </p>
-        <p style="margin-bottom:0;color:#52525b;font-size:8.8pt;">
-          Optional: Unter <span class="pill">Setup &rarr; EtherCAT</span> lässt sich bei Bedarf grob ablesen,
-          ob Kabel-Abbrüche (<em>Link Drops</em>) oder kurzzeitige Leitungsstörungen (<em>Frame Losses</em>)
-          aufgetreten sind.
-        </p>
-      </div>
-    </div>
-  </div>
-
-  <h1 class="section-break">3. Steckverbinder und Verkabelung</h1>
-  <p>
-    Die häufigste Ursache für plötzliche Verbindungsabbrüche ist eine mechanische Bewegung am Gehäusestecker
-    oder am Netzwerkkabel. An QiTech-Maschinen kommen die beiden folgenden Buchsen-Varianten vor:
-  </p>
-
-  <div class="photo-grid">
-    <div class="photo-card good">
-      <img src="${GOOD_CONNECTOR_IMG}" alt="Empfohlener geschirmter Metall-RJ45-Steckverbinder" />
-      <div class="photo-body">
-        <span class="photo-badge good">Sehr zuverlässig</span>
-        <div class="photo-title">Variante A — Buchse mit Metall-Innenführung</div>
-        <p>
-          Erkennbar am silbernen Metallgehäuse direkt an der RJ45-Öffnung. Diese Ausführung führt den Stecker
-          besonders stabil und arbeitet im Dauerbetrieb sehr zuverlässig ohne Verbindungsabbrüche.
-        </p>
-      </div>
-    </div>
-    <div class="photo-card caution">
-      <img src="${BAD_CONNECTOR_IMG}" alt="Alternative schwarze CAT.6-RJ45-Einbaubuchse" />
-      <div class="photo-body">
-        <span class="photo-badge caution">Bei Problemen Sitz prüfen</span>
-        <div class="photo-title">Variante B — Schwarze „CAT.6“-Einbaubuchse</div>
-        <p>
-          Auch diese Ausführung sollte grundsätzlich zuverlässig funktionieren. Treten jedoch häufiger
-          Verbindungsabbrüche auf, hilft es oft, Stecker und Buchse sauber nachzudrücken und das Kabel besser zu
-          fixieren (Zugentlastung / gegen Vibration sichern).
-        </p>
-      </div>
-    </div>
-  </div>
-
-  <h2>3.1 Kurze Sicht- und Sitzprüfung</h2>
-  <ul>
-    <li><strong>Stecker sauber einrasten:</strong> Den Netzwerkstecker fest einstecken, bis die Rastnase hörbar einrastet.</li>
-    <li><strong>Kabel entlasten und fixieren:</strong> Darauf achten, dass kein Kabelgewicht seitlich am Stecker zieht — bei Bedarf das Kabel in Buchsennähe abstützen oder fixieren.</li>
-    <li><strong>Stromversorgung prüfen:</strong> Sicherstellen, dass die betroffene Maschine eingeschaltet ist und die Status-LEDs leuchten.</li>
-  </ul>
-
-  <div class="callout good">
-    <div class="callout-title">Austauschkonnektor benötigt?</div>
-    Sollte es bei Variante B trotz sauberem Sitz und Fixierung weiterhin zu Verbindungsproblemen kommen,
-    wenden Sie sich im Zweifel einfach an <strong>QiTech</strong> — wir stellen Ihnen gerne einen
-    Austauschkonnektor zur Verfügung.
-  </div>
-
-  <h1 class="section-break">4. Diagnose-Logs exportieren und Support kontaktieren</h1>
-  <p>
-    Wenn eine Störung wiederholt auftritt oder die Ursache unklar ist, müssen Sie <strong>keine</strong>
-    Diagramme auswerten oder technischen Werte prüfen. Exportieren Sie einfach die Diagnose-Logs und senden Sie
-    die Datei direkt an den QiTech-Support.
-  </p>
-
-  <div class="ui-frame">
-    <div class="ui-caption">So finden Sie den Log-Export am Bedienpanel</div>
-    <div class="export-ui">
-      <div class="tab-bar">
-        <span class="tab-item">EtherCAT</span>
-        <span class="tab-item">Machines</span>
-        <span class="tab-item active">Troubleshoot</span>
-        <span class="tab-item">Manual</span>
-      </div>
-      <span class="arrow">&rarr;</span>
-      <span class="export-btn-mock">&#8681; Export Logs</span>
-    </div>
-  </div>
-
-  <div class="step-grid">
-    <div class="step-card">
-      <div class="step-num">1</div>
-      <div class="step-title">USB-Stick einstecken</div>
-      <p>Stecken Sie einen USB-Stick am Bedienpanel an, damit das Log-Archiv direkt darauf gespeichert wird.</p>
-    </div>
-    <div class="step-card">
-      <div class="step-num">2</div>
-      <div class="step-title">„Export Logs“ antippen</div>
-      <p>Öffnen Sie <span class="pill">Setup &rarr; Troubleshoot</span> und drücken Sie auf <span class="pill">Export Logs</span>. Warten Sie auf die Bestätigung.</p>
-    </div>
-    <div class="step-card">
-      <div class="step-num">3</div>
-      <div class="step-title">An QiTech senden</div>
-      <p>Senden Sie die erzeugte Datei mit einer kurzen Info (welche Maschine und ungefährer Zeitpunkt) an den QiTech-Support.</p>
-    </div>
-  </div>
-
-  <div class="callout">
-    <div class="callout-title">Hilfreich für eine schnelle Lösung</div>
-    Ein kurzes Handyfoto der angezeigten Meldung (oder des Steckverbinders an der betroffenen Maschine) zusammen
-    mit dem exportierten Log-Archiv hilft unserem Support-Team, Ihnen besonders schnell weiterzuhelfen.
-  </div>
-`,
-};
-
-function findChromeExecutable() {
+function findChromeBinary() {
   const candidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    process.env.CHROME_PATH,
     "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
   ].filter(Boolean);
 
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) {
+      return bin;
     }
   }
-  return undefined;
+  throw new Error(
+    "No Chrome/Chromium binary found. Install chromium/google-chrome or set CHROME_PATH.",
+  );
+}
+
+function loadAssetDataUri(filename, mime) {
+  const fullPath = path.join(ASSETS_DIR, filename);
+  const bytes = fs.readFileSync(fullPath);
+  return `data:${mime};base64,${bytes.toString("base64")}`;
+}
+
+const ASSETS = {
+  logoHeader: loadAssetDataUri("qitech-logo-header.png", "image/png"),
+  infoExclamation: loadAssetDataUri("info-exclamation.png", "image/png"),
+  bannerRedDe: loadAssetDataUri("ui-banner-red-de.png", "image/png"),
+  bannerRedEn: loadAssetDataUri("ui-banner-red-en.png", "image/png"),
+  bannerGreenDe: loadAssetDataUri("ui-banner-green-de.png", "image/png"),
+  bannerGreenEn: loadAssetDataUri("ui-banner-green-en.png", "image/png"),
+  sidebarLinkLost: loadAssetDataUri("ui-sidebar-link-lost.png", "image/png"),
+  troubleshoot: loadAssetDataUri("ui-troubleshoot.png", "image/png"),
+  connectorTypeA: loadAssetDataUri("connector-type-a.jpg", "image/jpeg"),
+  connectorTypeB: loadAssetDataUri("connector-type-b.jpg", "image/jpeg"),
+};
+
+const CSS = `
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: "Liberation Sans", Arial, Helvetica, sans-serif;
+    font-size: 11pt;
+    line-height: 1.42;
+    color: #000000;
+    background: #ffffff;
+  }
+
+  .sheet {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    padding: 31mm 24.5mm 22mm 24.5mm;
+    page-break-after: always;
+    break-after: page;
+    overflow: hidden;
+  }
+
+  .sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .running-header {
+    position: absolute;
+    top: 11mm;
+    left: 24.5mm;
+    right: 24.5mm;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding-bottom: 2.2mm;
+    border-bottom: 0.9pt solid #595959;
+  }
+
+  .running-header-title {
+    font-size: 19pt;
+    font-weight: 400;
+    color: #666666;
+    line-height: 1;
+    letter-spacing: -0.1pt;
+  }
+
+  .running-header-logo {
+    height: 9.8mm;
+    width: auto;
+    display: block;
+  }
+
+  .page-num {
+    position: absolute;
+    bottom: 11.5mm;
+    right: 24.5mm;
+    font-size: 10.5pt;
+    color: #000000;
+  }
+
+  /* Cover page */
+  .cover-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    height: 100%;
+    padding-top: 14mm;
+  }
+
+  .cover-doc-type {
+    font-size: 28pt;
+    font-weight: 700;
+    line-height: 1.2;
+    margin: 0;
+  }
+
+  .cover-version {
+    font-size: 18pt;
+    font-weight: 700;
+    margin: 4mm 0 0 0;
+  }
+
+  .cover-product {
+    font-size: 36pt;
+    font-weight: 700;
+    margin: 22mm 0 0 0;
+    letter-spacing: -0.3pt;
+  }
+
+  .cover-subtitle {
+    font-size: 15pt;
+    font-weight: 400;
+    line-height: 1.45;
+    margin: 7mm 0 0 0;
+  }
+
+  .cover-address {
+    margin-top: auto;
+    padding-bottom: 28mm;
+    font-size: 14pt;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+
+  /* Headings: only h1/h2 are used for numbered chapters & sections so PDF outline stays exact */
+  h1 {
+    font-size: 14pt;
+    font-weight: 400;
+    margin: 0 0 4.5mm 0;
+    line-height: 1.25;
+  }
+
+  h2 {
+    font-size: 11pt;
+    font-weight: 400;
+    margin: 5.5mm 0 2.5mm 0;
+    line-height: 1.3;
+  }
+
+  .toc-title {
+    font-size: 14pt;
+    font-weight: 400;
+    margin: 0 0 4.5mm 0;
+  }
+
+  .toc {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 12mm;
+  }
+
+  .toc td {
+    padding: 1.15mm 0;
+    border: none;
+    font-size: 10.8pt;
+    vertical-align: baseline;
+  }
+
+  .toc tr.toc-l1 td {
+    font-weight: 700;
+  }
+
+  .toc tr.toc-l2 td:first-child {
+    padding-left: 6.5mm;
+    font-weight: 400;
+  }
+
+  .toc td.toc-page {
+    text-align: right;
+    width: 12mm;
+  }
+
+  .preface-heading {
+    font-size: 11pt;
+    font-weight: 700;
+    margin: 0 0 2mm 0;
+  }
+
+  p {
+    margin: 0 0 3.5mm 0;
+    text-align: justify;
+    hyphens: auto;
+  }
+
+  p.left {
+    text-align: left;
+    hyphens: none;
+  }
+
+  .sub-bold {
+    font-weight: 700;
+    margin: 4mm 0 1.2mm 0;
+  }
+
+  /* Corporate tables matching V1.0 */
+  table.corp {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 3.5mm 0 4.5mm 0;
+    font-size: 10.2pt;
+    line-height: 1.36;
+  }
+
+  table.corp th,
+  table.corp td {
+    border: 0.75pt solid #000000;
+    padding: 2.4mm 2.8mm;
+    vertical-align: top;
+    text-align: left;
+  }
+
+  table.corp thead th {
+    background: #a6a6a6;
+    font-weight: 700;
+    color: #000000;
+  }
+
+  table.corp tbody td:first-child {
+    background: #d9d9d9;
+  }
+
+  table.corp tbody td.plain-first {
+    background: #ffffff;
+  }
+
+  /* Notice with blue exclamation icon */
+  .notice-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 5.5mm;
+    margin: 4.5mm 0 5.5mm 0;
+  }
+
+  .notice-icon {
+    width: 24mm;
+    height: 24mm;
+    flex-shrink: 0;
+    margin-left: 1.5mm;
+  }
+
+  .notice-body-title {
+    font-weight: 700;
+    margin: 0 0 1.2mm 0;
+  }
+
+  /* UI screenshots */
+  .ui-shot {
+    width: 100%;
+    height: auto;
+    display: block;
+    margin: 3.5mm 0 5mm 0;
+  }
+
+  /* Sidebar split block on page 5 */
+  .sidebar-split {
+    display: flex;
+    align-items: flex-start;
+    gap: 6mm;
+    margin: 3mm 0 5.5mm 0;
+  }
+
+  .sidebar-shot {
+    width: 40mm;
+    height: auto;
+    flex-shrink: 0;
+    display: block;
+  }
+
+  .sidebar-text {
+    flex: 1;
+  }
+
+  /* Bullet lists */
+  ul.corp-list {
+    margin: 2mm 0 4.5mm 0;
+    padding-left: 6.5mm;
+  }
+
+  ul.corp-list li {
+    margin-bottom: 1.8mm;
+    text-align: left;
+  }
+
+  /* Inline Note row */
+  .note-line {
+    display: flex;
+    gap: 3mm;
+    align-items: flex-start;
+    margin-top: 3mm;
+    font-size: 10.3pt;
+    line-height: 1.38;
+  }
+
+  .note-label {
+    font-weight: 700;
+    flex-shrink: 0;
+    min-width: 15mm;
+  }
+
+  /* Connector comparison photos */
+  .connector-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4mm;
+    margin: 2.5mm 0 4mm 0;
+  }
+
+  .connector-card {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .connector-card img {
+    width: 100%;
+    height: 46mm;
+    object-fit: cover;
+    display: block;
+  }
+
+  .connector-badge {
+    position: absolute;
+    top: 2.5mm;
+    left: 2.5mm;
+    background: rgba(255, 255, 255, 0.94);
+    border: 0.9pt solid #000000;
+    border-radius: 999px;
+    padding: 0.6mm 2.8mm;
+    font-size: 9.2pt;
+    font-weight: 700;
+    color: #000000;
+    line-height: 1.3;
+  }
+`;
+
+function renderPage({ headerTitle, pageNum, bodyHtml }) {
+  return `
+    <section class="sheet">
+      <div class="running-header">
+        <div class="running-header-title">${headerTitle}</div>
+        <img class="running-header-logo" src="${ASSETS.logoHeader}" alt="QITECH" />
+      </div>
+      ${bodyHtml}
+      ${pageNum ? `<div class="page-num">${pageNum}</div>` : ""}
+    </section>
+  `;
+}
+
+function buildHtml(lang) {
+  const isDe = lang === "de";
+  const headerTitle = isDe ? "Betriebsanleitung" : "Operating instructions";
+  const docTitle = isDe
+    ? "Betriebsanleitung QiTech Control – Verbindung, Steckverbinder und Support"
+    : "Operating instructions QiTech Control – Connection, connectors and support";
+
+  const pages = isDe
+    ? [
+        // Page 1: Cover
+        {
+          pageNum: null,
+          bodyHtml: `
+            <div class="cover-content">
+              <div class="cover-doc-type">Betriebsanleitung</div>
+              <div class="cover-version">V 1.0 Deutsch</div>
+              <div class="cover-product">QiTech Control</div>
+              <div class="cover-subtitle">
+                Verbindungsstörungen, Steckverbinder<br />
+                und Support
+              </div>
+              <div class="cover-address">
+                QiTech Industries GmbH<br />
+                Landwehrstraße 55<br />
+                64293 Darmstadt
+              </div>
+            </div>
+          `,
+        },
+        // Page 2: TOC & Vor dem Lesen
+        {
+          pageNum: 2,
+          bodyHtml: `
+            <div class="toc-title">Inhaltsverzeichnis</div>
+            <table class="toc">
+              <tr class="toc-l1"><td>1. Verhalten bei Verbindungsstörungen</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l2"><td>1.1 Automatischer sicherer Zustand</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l2"><td>1.2 Kurze und längere Unterbrechungen</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l1"><td>2. Meldungen und Wiederverbindung</td><td class="toc-page">4</td></tr>
+              <tr class="toc-l2"><td>2.1 Warnmeldung bei gestörter Verbindung</td><td class="toc-page">4</td></tr>
+              <tr class="toc-l2"><td>2.2 Meldung nach wiederhergestellter Verbindung</td><td class="toc-page">5</td></tr>
+              <tr class="toc-l2"><td>2.3 Wiederverbindung nach mehr als 30 Sekunden</td><td class="toc-page">5</td></tr>
+              <tr class="toc-l1"><td>3. Steckverbinder und Verkabelung</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l2"><td>3.1 Buchsentypen im Vergleich</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l2"><td>3.2 Sicht- und Sitzprüfung</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l1"><td>4. Fehlerbehebung</td><td class="toc-page">7</td></tr>
+              <tr class="toc-l1"><td>5. Diagnose-Logs exportieren und Support kontaktieren</td><td class="toc-page">8</td></tr>
+              <tr class="toc-l2"><td>5.1 Diagnose-Logs exportieren</td><td class="toc-page">8</td></tr>
+              <tr class="toc-l2"><td>5.2 Support kontaktieren</td><td class="toc-page">8</td></tr>
+            </table>
+
+            <div class="preface-heading">Vor dem Lesen</div>
+            <p>
+              Dieses Dokument richtet sich an alle Personen, die mit QiTech-Maschinen arbeiten.
+              Es beschreibt, wie die Maschinen auf Verbindungsstörungen reagieren, was die
+              Meldungen auf dem Bildschirm bedeuten, worauf bei Steckverbindern zu achten ist und
+              wie Diagnose-Logs für den QiTech-Support exportiert werden.
+            </p>
+            <p>
+              Die Hinweise gelten für alle Maschinen, die über die QiTech Control-Software
+              betrieben werden. Ergänzend gelten die Betriebsanleitungen der jeweiligen Maschine,
+              insbesondere deren Sicherheitshinweise.
+            </p>
+          `,
+        },
+        // Page 3: Chapter 1
+        {
+          pageNum: 3,
+          bodyHtml: `
+            <h1>1. Verhalten bei Verbindungsstörungen</h1>
+            <p>
+              Die QiTech Control-Software überwacht die Verbindung zu jeder angeschlossenen
+              Maschine laufend. Sehr kurze Störungen werden automatisch abgefangen, ohne den
+              Betrieb zu unterbrechen. Dauert eine Unterbrechung länger, wechseln aktive Maschinen
+              sofort in einen sicheren Zustand, um Material und Personen zu schützen.
+            </p>
+
+            <h2>1.1 Automatischer sicherer Zustand</h2>
+            <p class="left">
+              Die folgende Tabelle zeigt, in welchen Zustand die einzelnen Maschinen bei einer
+              Verbindungsstörung wechseln.
+            </p>
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 19%">Maschine</th>
+                  <th style="width: 17%">Aktive Betriebsart</th>
+                  <th style="width: 16%">Sicherer Zustand</th>
+                  <th>Verhalten</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>QiTech Winder</td>
+                  <td><em>Hold, Pull, Wind</em></td>
+                  <td><em>Standby</em></td>
+                  <td>Alle Antriebe stoppen sofort und schalten ab, damit sich kein Filament unkontrolliert aufwickelt oder reißt.</td>
+                </tr>
+                <tr>
+                  <td>QiTech Extruder</td>
+                  <td><em>Extrude</em></td>
+                  <td><em>Heat</em></td>
+                  <td>Der Schneckenantrieb stoppt sofort. Die Heizung wird weiter geregelt und hält die Schmelze warm.</td>
+                </tr>
+                <tr>
+                  <td>QiTech Aquapath</td>
+                  <td><em>Auto</em></td>
+                  <td><em>Standby</em></td>
+                  <td>Beide Kreisläufe pausieren sicher im Standby, bis sie bewusst neu gestartet werden.</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="notice-row">
+              <img class="notice-icon" src="${ASSETS.infoExclamation}" alt="Hinweis" />
+              <div>
+                <div class="notice-body-title">Kein automatisches Wiederanlaufen</div>
+                <p style="margin-bottom: 0">
+                  Eine Maschine startet nach einer Störung niemals von selbst wieder. Sobald die
+                  Verbindung wieder steht, prüfen Sie kurz die Maschine und starten Sie die
+                  gewünschte Betriebsart manuell.
+                </p>
+              </div>
+            </div>
+
+            <h2>1.2 Kurze und längere Unterbrechungen</h2>
+            <div class="sub-bold">Unterbrechung bis 30 Sekunden (Maschine bleibt eingeschaltet)</div>
+            <p>
+              Die Maschinen bleiben in der linken Seitenleiste sichtbar. Sobald das Kabel wieder
+              richtig sitzt, verbindet sich das System automatisch, ohne dass die Software neu
+              gestartet werden muss. Warten Sie auf die grüne Meldung
+              <em>Verbindung wiederhergestellt</em> und starten Sie die Maschine anschließend
+              manuell.
+            </p>
+            <div class="sub-bold">Unterbrechung länger als 30 Sekunden (oder Maschine ausgeschaltet)</div>
+            <p>
+              Die Steuerung beendet die Sitzung sauber und zeigt die betroffenen Maschinen in der
+              Seitenleiste als <em>&lt;Maschine&gt; (Link Lost)</em> an. Die Verbindung lässt sich
+              mit einem Klick wiederherstellen (siehe Abschnitt 2.3).
+            </p>
+          `,
+        },
+        // Page 4: Chapter 2 + 2.1
+        {
+          pageNum: 4,
+          bodyHtml: `
+            <h1>2. Meldungen und Wiederverbindung</h1>
+            <p>
+              Tritt eine Verbindungsstörung auf, erscheint oben im Bildschirm eine Meldung, die
+              die Ursache und den nächsten Schritt beschreibt.
+            </p>
+
+            <h2>2.1 Warnmeldung bei gestörter Verbindung</h2>
+            <p>
+              Die rote Meldung zeigt an, dass die Verbindung gestört ist. Aktive Maschinen sind
+              bereits in den sicheren Zustand gewechselt, der Maschinenstart ist gesperrt.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.bannerRedDe}" alt="Warnmeldung bei gestörter Verbindung" />
+
+            <p class="left">Je nach Ursache wird eine der folgenden Störungen angezeigt:</p>
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 31%">Meldung</th>
+                  <th>Bedeutung</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Link Drop (Kabel / Stecker)</td>
+                  <td>Die physische Kabelverbindung wurde unterbrochen, z.&nbsp;B. durch einen lockeren Stecker, ein angestoßenes Kabel oder eine fehlende Stromversorgung an der Maschine.</td>
+                </tr>
+                <tr>
+                  <td>Frame Losses (Verbindungsstörung)</td>
+                  <td>Das Kabel war eingesteckt, aber Datenpakete auf der Leitung wurden gestört, z.&nbsp;B. durch einen unruhigen Steckkontakt oder äußere Störeinflüsse.</td>
+                </tr>
+              </tbody>
+            </table>
+          `,
+        },
+        // Page 5: 2.2 + 2.3
+        {
+          pageNum: 5,
+          bodyHtml: `
+            <h2 style="margin-top: 0">2.2 Meldung nach wiederhergestellter Verbindung</h2>
+            <p>
+              Steht die Verbindung wieder, erscheint die grüne Meldung
+              <em>Verbindung wiederhergestellt</em>. Die Maschine kann jetzt manuell gestartet
+              werden. Mit <em>Dismiss</em> wird die Meldung geschlossen.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.bannerGreenDe}" alt="Meldung Verbindung wiederhergestellt" />
+
+            <h2>2.3 Wiederverbindung nach mehr als 30 Sekunden</h2>
+            <div class="sidebar-split">
+              <img class="sidebar-shot" src="${ASSETS.sidebarLinkLost}" alt="Seitenleiste Link Lost" />
+              <div class="sidebar-text">
+                <p>
+                  War eine Maschine länger als 30 Sekunden getrennt, bleibt sie in der
+                  Seitenleiste als <em>(Link Lost)</em> sichtbar. Gehen Sie wie folgt vor:
+                </p>
+                <ul class="corp-list">
+                  <li>Kabel und Stromversorgung der Maschine prüfen</li>
+                  <li>Einmal auf den Eintrag der Maschine in der Seitenleiste tippen oder in der Meldung <em>Reconnect</em> drücken</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="note-line">
+              <div class="note-label">Hinweis:</div>
+              <div>
+                Unter <em>Setup &rarr; EtherCat</em> lässt sich bei Bedarf ablesen, ob
+                Kabelabbrüche (<em>Link Drops</em>) oder kurzzeitige Leitungsstörungen
+                (<em>Frame Losses</em>) aufgetreten sind.
+              </div>
+            </div>
+          `,
+        },
+        // Page 6: Chapter 3 (Updated wording: multiple variants grouped into Type A & Type B)
+        {
+          pageNum: 6,
+          bodyHtml: `
+            <h1>3. Steckverbinder und Verkabelung</h1>
+            <p>
+              Die häufigste Ursache für plötzliche Verbindungsabbrüche ist eine mechanische
+              Bewegung am Gehäusestecker oder am Netzwerkkabel. An QiTech-Maschinen kommen – je
+              nach Baureihe – unterschiedliche RJ45-Einbaubuchsen zum Einsatz. Sie lassen sich
+              grob in zwei Typen einteilen (Beispiele siehe A und B).
+            </p>
+
+            <h2>3.1 Buchsentypen im Vergleich</h2>
+            <div class="connector-grid">
+              <div class="connector-card">
+                <img src="${ASSETS.connectorTypeA}" alt="Beispiel Typ A" />
+                <div class="connector-badge">Beispiel Typ A</div>
+              </div>
+              <div class="connector-card">
+                <img src="${ASSETS.connectorTypeB}" alt="Beispiel Typ B" />
+                <div class="connector-badge">Beispiel Typ B</div>
+              </div>
+            </div>
+
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 13%">Typ</th>
+                  <th style="width: 39%">Beispielhafte Ausführung</th>
+                  <th>Hinweis</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Typ A</td>
+                  <td>Buchsen mit Metall-Innenführung (z.&nbsp;B. erkennbar am silbernen Metallgehäuse direkt an der RJ45-Öffnung)</td>
+                  <td>Ausführungen dieses Typs führen den Stecker besonders stabil und arbeiten im Dauerbetrieb sehr zuverlässig ohne Verbindungsabbrüche.</td>
+                </tr>
+                <tr>
+                  <td>Typ B</td>
+                  <td>Einfachere Kunststoff- / „CAT.6“-Einbaubuchsen (z.&nbsp;B. schwarze „CAT.6“-Einbaubuchse)</td>
+                  <td>Funktionieren grundsätzlich ebenfalls zuverlässig, reagieren aber empfindlicher auf Bewegung oder Kabelzug. Treten häufiger Verbindungsabbrüche auf, Stecker und Buchse sauber nachdrücken, festen Sitz prüfen und das Kabel gegen Zug und Vibration sichern.</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <h2>3.2 Sicht- und Sitzprüfung</h2>
+            <p class="left">Prüfen Sie bei Verbindungsproblemen zuerst die folgenden Punkte:</p>
+            <ul class="corp-list">
+              <li><strong>Stecker einrasten:</strong> Den Netzwerkstecker fest einstecken, bis die Rastnase hörbar einrastet.</li>
+              <li><strong>Kabel entlasten und fixieren:</strong> Darauf achten, dass kein Kabelgewicht seitlich am Stecker zieht. Das Kabel bei Bedarf in Buchsennähe abstützen oder fixieren.</li>
+              <li><strong>Stromversorgung prüfen:</strong> Sicherstellen, dass die betroffene Maschine eingeschaltet ist und die Status-LEDs leuchten.</li>
+            </ul>
+
+            <div class="note-line">
+              <div class="note-label">Hinweis:</div>
+              <div>
+                Kommt es bei einer Buchse vom Typ B trotz sauberem Sitz und Fixierung weiterhin
+                zu Verbindungsproblemen, wenden Sie sich an die QiTech Industries GmbH. Wir
+                stellen Ihnen gerne einen Austauschkonnektor zur Verfügung.
+              </div>
+            </div>
+          `,
+        },
+        // Page 7: Chapter 4
+        {
+          pageNum: 7,
+          bodyHtml: `
+            <h1>4. Fehlerbehebung</h1>
+            <p>
+              Die folgende Tabelle gibt einen Überblick über typische Verbindungsfehler, ihre
+              möglichen Ursachen und die empfohlenen Abhilfemaßnahmen. Kann ein Fehler mit den
+              beschriebenen Maßnahmen nicht behoben werden, exportieren Sie die Diagnose-Logs und
+              wenden Sie sich an den QiTech-Support (siehe Kapitel 5).
+            </p>
+
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 31%">Fehler</th>
+                  <th style="width: 32%">Mögliche Ursache</th>
+                  <th>Abhilfe</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td rowspan="2">Rote Meldung <em>EtherCAT Link Drop</em></td>
+                  <td>Stecker locker oder Kabel angestoßen</td>
+                  <td>Stecker fest einstecken, bis er hörbar einrastet; danach <em>Reconnect</em> drücken</td>
+                </tr>
+                <tr>
+                  <td class="plain-first">Keine Stromversorgung an der Maschine</td>
+                  <td>Prüfen, ob die Maschine eingeschaltet ist und die Status-LEDs leuchten</td>
+                </tr>
+                <tr>
+                  <td>Unter <em>Setup &rarr; EtherCat</em> werden <em>Frame Losses</em> angezeigt</td>
+                  <td>Unruhiger Steckkontakt oder äußere Störeinflüsse</td>
+                  <td>Stecker nachdrücken, Kabel entlasten und in Buchsennähe fixieren</td>
+                </tr>
+                <tr>
+                  <td>Wiederholte Abbrüche an Buchsentyp B</td>
+                  <td>Stecker sitzt nicht dauerhaft fest in der Buchse</td>
+                  <td>Sitz und Fixierung prüfen; bei anhaltenden Problemen Austauschkonnektor bei QiTech anfordern</td>
+                </tr>
+                <tr>
+                  <td>Maschine erscheint als <em>(Link Lost)</em></td>
+                  <td>Unterbrechung länger als 30 Sekunden oder Maschine ausgeschaltet</td>
+                  <td>Kabel und Stromversorgung prüfen, dann Eintrag in der Seitenleiste antippen</td>
+                </tr>
+                <tr>
+                  <td>Maschine läuft nach der Wiederverbindung nicht weiter</td>
+                  <td>Kein Fehler: Maschinen starten nach einer Störung nie automatisch</td>
+                  <td>Maschine prüfen und die gewünschte Betriebsart manuell starten</td>
+                </tr>
+                <tr>
+                  <td>Störung tritt wiederholt auf oder Ursache ist unklar</td>
+                  <td>&ndash;</td>
+                  <td>Diagnose-Logs exportieren und an den QiTech-Support senden</td>
+                </tr>
+              </tbody>
+            </table>
+          `,
+        },
+        // Page 8: Chapter 5
+        {
+          pageNum: 8,
+          bodyHtml: `
+            <h1>5. Diagnose-Logs exportieren und Support kontaktieren</h1>
+            <p>
+              Wenn eine Störung wiederholt auftritt oder die Ursache unklar ist, müssen Sie keine
+              Diagramme auswerten oder technischen Werte prüfen. Exportieren Sie die Diagnose-Logs
+              und senden Sie die Datei direkt an den QiTech-Support.
+            </p>
+
+            <h2>5.1 Diagnose-Logs exportieren</h2>
+            <p class="left">
+              Der Log-Export befindet sich am Bedienpanel unter
+              <em>Setup &rarr; Troubleshoot</em>.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.troubleshoot}" alt="Setup Troubleshoot Log-Export" />
+
+            <p class="left">Um die Logs zu exportieren, gehen Sie wie folgt vor:</p>
+            <ul class="corp-list">
+              <li>USB-Stick am Bedienpanel einstecken, damit das Log-Archiv direkt darauf gespeichert wird</li>
+              <li><em>Setup &rarr; Troubleshoot</em> öffnen und die Schaltfläche <em>Export Backend Service Logs</em> drücken</li>
+              <li>Auf die Bestätigung warten und den USB-Stick abziehen</li>
+            </ul>
+
+            <h2>5.2 Support kontaktieren</h2>
+            <p>
+              Senden Sie die erzeugte Datei an den QiTech-Support und geben Sie kurz an, welche
+              Maschine betroffen war und wann die Störung ungefähr aufgetreten ist.
+            </p>
+
+            <div class="note-line">
+              <div class="note-label">Hinweis:</div>
+              <div>
+                Ein Handyfoto der angezeigten Meldung oder des Steckverbinders an der betroffenen
+                Maschine hilft dem Support-Team zusätzlich, Ihnen schnell weiterzuhelfen.
+              </div>
+            </div>
+          `,
+        },
+      ]
+    : [
+        // Page 1: Cover (EN)
+        {
+          pageNum: null,
+          bodyHtml: `
+            <div class="cover-content">
+              <div class="cover-doc-type">Operating instructions</div>
+              <div class="cover-version">V 1.0 English</div>
+              <div class="cover-product">QiTech Control</div>
+              <div class="cover-subtitle">
+                Connection interruptions, connectors<br />
+                and support
+              </div>
+              <div class="cover-address">
+                QiTech Industries GmbH<br />
+                Landwehrstraße 55<br />
+                64293 Darmstadt
+              </div>
+            </div>
+          `,
+        },
+        // Page 2: TOC & Before you read (EN)
+        {
+          pageNum: 2,
+          bodyHtml: `
+            <div class="toc-title">Table of contents</div>
+            <table class="toc">
+              <tr class="toc-l1"><td>1. Behavior on connection loss</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l2"><td>1.1 Automatic safe state</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l2"><td>1.2 Short and long interruptions</td><td class="toc-page">3</td></tr>
+              <tr class="toc-l1"><td>2. Messages and reconnecting</td><td class="toc-page">4</td></tr>
+              <tr class="toc-l2"><td>2.1 Warning message on connection loss</td><td class="toc-page">4</td></tr>
+              <tr class="toc-l2"><td>2.2 Message after the connection is restored</td><td class="toc-page">5</td></tr>
+              <tr class="toc-l2"><td>2.3 Reconnecting after more than 30 seconds</td><td class="toc-page">5</td></tr>
+              <tr class="toc-l1"><td>3. Connectors and cabling</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l2"><td>3.1 Connector types compared</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l2"><td>3.2 Visual and fit check</td><td class="toc-page">6</td></tr>
+              <tr class="toc-l1"><td>4. Troubleshooting</td><td class="toc-page">7</td></tr>
+              <tr class="toc-l1"><td>5. Exporting diagnostic logs and contacting support</td><td class="toc-page">8</td></tr>
+              <tr class="toc-l2"><td>5.1 Exporting diagnostic logs</td><td class="toc-page">8</td></tr>
+              <tr class="toc-l2"><td>5.2 Contacting support</td><td class="toc-page">8</td></tr>
+            </table>
+
+            <div class="preface-heading">Before you read</div>
+            <p>
+              This document is intended for everyone working with QiTech machines. It describes
+              how the machines react to connection interruptions, what the on-screen messages
+              mean, what to look out for on connectors and how to export diagnostic logs for
+              QiTech Support.
+            </p>
+            <p>
+              The information applies to all machines operated with the QiTech Control software.
+              The operating instructions of the respective machine, in particular their safety
+              instructions, also apply.
+            </p>
+          `,
+        },
+        // Page 3: Chapter 1 (EN)
+        {
+          pageNum: 3,
+          bodyHtml: `
+            <h1>1. Behavior on connection loss</h1>
+            <p>
+              The QiTech Control software continuously monitors the connection to every attached
+              machine. Very brief disturbances are absorbed automatically without interrupting
+              production. If an interruption lasts longer, active machines immediately switch to a
+              safe state to protect material and users.
+            </p>
+
+            <h2>1.1 Automatic safe state</h2>
+            <p class="left">
+              The following table shows which state each machine switches to when the connection
+              is interrupted.
+            </p>
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 19%">Machine</th>
+                  <th style="width: 17%">Active mode</th>
+                  <th style="width: 16%">Safe state</th>
+                  <th>Behavior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>QiTech Winder</td>
+                  <td><em>Hold, Pull, Wind</em></td>
+                  <td><em>Standby</em></td>
+                  <td>All drives stop and switch off immediately so the filament cannot wrap or snap uncontrolled.</td>
+                </tr>
+                <tr>
+                  <td>QiTech Extruder</td>
+                  <td><em>Extrude</em></td>
+                  <td><em>Heat</em></td>
+                  <td>The screw motor stops immediately. Heating stays controlled to keep the melt ready.</td>
+                </tr>
+                <tr>
+                  <td>QiTech Aquapath</td>
+                  <td><em>Auto</em></td>
+                  <td><em>Standby</em></td>
+                  <td>Both cooling loops pause safely in Standby until they are restarted manually.</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="notice-row">
+              <img class="notice-icon" src="${ASSETS.infoExclamation}" alt="Notice" />
+              <div>
+                <div class="notice-body-title">No automatic restart</div>
+                <p style="margin-bottom: 0">
+                  A machine never starts moving or extruding on its own after a connection
+                  interruption. Once the connection is stable again, check the machine and restart
+                  the desired mode manually.
+                </p>
+              </div>
+            </div>
+
+            <h2>1.2 Short and long interruptions</h2>
+            <div class="sub-bold">Interruption of up to 30 seconds (machine stays powered on)</div>
+            <p>
+              The machines remain visible in the left sidebar. As soon as the cable is seated
+              again, the system reconnects automatically without restarting the software. Wait for
+              the green <em>Connection Restored</em> message and then start the machine manually.
+            </p>
+            <div class="sub-bold">Interruption longer than 30 seconds (or machine powered off)</div>
+            <p>
+              The control software ends the session cleanly and marks the affected machines in the
+              sidebar as <em>&lt;Machine&gt; (Link Lost)</em>. The connection can be
+              re-established with a single tap (see section 2.3).
+            </p>
+          `,
+        },
+        // Page 4: Chapter 2 + 2.1 (EN)
+        {
+          pageNum: 4,
+          bodyHtml: `
+            <h1>2. Messages and reconnecting</h1>
+            <p>
+              When a connection issue occurs, a message appears at the top of the screen
+              describing the cause and the next step.
+            </p>
+
+            <h2>2.1 Warning message on connection loss</h2>
+            <p>
+              The red message indicates that the connection is interrupted. Active machines have
+              already switched to their safe state and machine start is locked.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.bannerRedEn}" alt="Warning message on connection loss" />
+
+            <p class="left">Depending on the cause, one of the following faults is shown:</p>
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 31%">Message</th>
+                  <th>Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Link Drop (cable / connector)</td>
+                  <td>The physical cable connection was interrupted, for example by a loose plug, a bumped cable or missing power at the machine.</td>
+                </tr>
+                <tr>
+                  <td>Frame Losses</td>
+                  <td>The cable stayed plugged in, but data packets on the line were disturbed, for example by an unstable connector or electrical interference.</td>
+                </tr>
+              </tbody>
+            </table>
+          `,
+        },
+        // Page 5: 2.2 + 2.3 (EN)
+        {
+          pageNum: 5,
+          bodyHtml: `
+            <h2 style="margin-top: 0">2.2 Message after the connection is restored</h2>
+            <p>
+              Once the connection is back, the green <em>Connection Restored</em> message appears.
+              The machine can now be started manually. Press <em>Dismiss</em> to close the message.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.bannerGreenEn}" alt="Connection restored message" />
+
+            <h2>2.3 Reconnecting after more than 30 seconds</h2>
+            <div class="sidebar-split">
+              <img class="sidebar-shot" src="${ASSETS.sidebarLinkLost}" alt="Sidebar Link Lost" />
+              <div class="sidebar-text">
+                <p>
+                  If a machine was disconnected for more than 30 seconds, it stays visible in the
+                  sidebar as <em>(Link Lost)</em>. Proceed as follows:
+                </p>
+                <ul class="corp-list">
+                  <li>Check the machine&rsquo;s cable and power supply</li>
+                  <li>Tap the machine entry in the sidebar once, or press <em>Reconnect</em> in the message</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="note-line">
+              <div class="note-label">Note:</div>
+              <div>
+                Under <em>Setup &rarr; EtherCat</em> you can see whether cable interruptions
+                (<em>Link Drops</em>) or short line disturbances (<em>Frame Losses</em>) have
+                occurred.
+              </div>
+            </div>
+          `,
+        },
+        // Page 6: Chapter 3 (EN)
+        {
+          pageNum: 6,
+          bodyHtml: `
+            <h1>3. Connectors and cabling</h1>
+            <p>
+              Most unexpected connection interruptions are caused by mechanical movement at the
+              panel connector or the network cable. Depending on the machine revision, different
+              RJ45 panel sockets are used on QiTech machines. They can generally be grouped into
+              two types (examples shown as A and B).
+            </p>
+
+            <h2>3.1 Connector types compared</h2>
+            <div class="connector-grid">
+              <div class="connector-card">
+                <img src="${ASSETS.connectorTypeA}" alt="Type A example" />
+                <div class="connector-badge">Example Type A</div>
+              </div>
+              <div class="connector-card">
+                <img src="${ASSETS.connectorTypeB}" alt="Type B example" />
+                <div class="connector-badge">Example Type B</div>
+              </div>
+            </div>
+
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 13%">Type</th>
+                  <th style="width: 39%">Typical design</th>
+                  <th>Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Type A</td>
+                  <td>Sockets with metal inner guide (e.g. recognizable by the silver metal housing directly around the RJ45 opening)</td>
+                  <td>Variants of this type hold the plug very firmly and run reliably without connection interruptions in continuous operation.</td>
+                </tr>
+                <tr>
+                  <td>Type B</td>
+                  <td>Simpler plastic / &ldquo;CAT.6&rdquo; panel couplers (e.g. black &ldquo;CAT.6&rdquo; panel coupler)</td>
+                  <td>Generally work reliably as well, but are more sensitive to movement or cable tension. If interruptions occur repeatedly, firmly reseat the plug, verify a stable fit, and secure the cable against tension and vibration.</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <h2>3.2 Visual and fit check</h2>
+            <p class="left">If connection problems occur, check the following points first:</p>
+            <ul class="corp-list">
+              <li><strong>Seat the plug firmly:</strong> Press the network plug in until the latch clicks audibly.</li>
+              <li><strong>Relieve and secure the cable:</strong> Make sure the weight of the cable does not pull sideways on the plug. If necessary, support or fix the cable close to the socket.</li>
+              <li><strong>Check the power supply:</strong> Make sure the affected machine is switched on and its status LEDs are lit.</li>
+            </ul>
+
+            <div class="note-line">
+              <div class="note-label">Note:</div>
+              <div>
+                If a Type B socket continues to cause connection problems despite correct seating
+                and strain relief, please contact QiTech Industries GmbH. We will gladly provide a
+                replacement connector.
+              </div>
+            </div>
+          `,
+        },
+        // Page 7: Chapter 4 (EN)
+        {
+          pageNum: 7,
+          bodyHtml: `
+            <h1>4. Troubleshooting</h1>
+            <p>
+              The following table gives an overview of typical connection faults, their possible
+              causes and the recommended remedies. If a fault cannot be resolved with the measures
+              described, export the diagnostic logs and contact QiTech Support (see chapter 5).
+            </p>
+
+            <table class="corp">
+              <thead>
+                <tr>
+                  <th style="width: 31%">Fault</th>
+                  <th style="width: 32%">Possible cause</th>
+                  <th>Remedy</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td rowspan="2">Red <em>EtherCAT Link Drop</em> message</td>
+                  <td>Loose plug or bumped cable</td>
+                  <td>Push the plug in until it clicks audibly, then press <em>Reconnect</em></td>
+                </tr>
+                <tr>
+                  <td class="plain-first">No power at the machine</td>
+                  <td>Check that the machine is switched on and its status LEDs are lit</td>
+                </tr>
+                <tr>
+                  <td><em>Frame Losses</em> shown under <em>Setup &rarr; EtherCat</em></td>
+                  <td>Unstable connector contact or electrical interference</td>
+                  <td>Reseat the plug, relieve the cable and fix it close to the socket</td>
+                </tr>
+                <tr>
+                  <td>Repeated interruptions on a Type B socket</td>
+                  <td>Plug does not stay firmly seated in the socket</td>
+                  <td>Check seating and strain relief; if problems persist, request a replacement connector from QiTech</td>
+                </tr>
+                <tr>
+                  <td>Machine shown as <em>(Link Lost)</em></td>
+                  <td>Interruption longer than 30 seconds or machine powered off</td>
+                  <td>Check cable and power supply, then tap the entry in the sidebar</td>
+                </tr>
+                <tr>
+                  <td>Machine does not continue after reconnecting</td>
+                  <td>Not a fault: machines never restart automatically after an interruption</td>
+                  <td>Check the machine and start the desired mode manually</td>
+                </tr>
+                <tr>
+                  <td>Fault occurs repeatedly or cause is unclear</td>
+                  <td>&ndash;</td>
+                  <td>Export the diagnostic logs and send them to QiTech Support</td>
+                </tr>
+              </tbody>
+            </table>
+          `,
+        },
+        // Page 8: Chapter 5 (EN)
+        {
+          pageNum: 8,
+          bodyHtml: `
+            <h1>5. Exporting diagnostic logs and contacting support</h1>
+            <p>
+              If a problem keeps recurring or the cause is unclear, you do not need to inspect
+              graphs or check technical values yourself. Export the diagnostic logs and send the
+              file directly to QiTech Support.
+            </p>
+
+            <h2>5.1 Exporting diagnostic logs</h2>
+            <p class="left">
+              The log export is located on the control panel under
+              <em>Setup &rarr; Troubleshoot</em>.
+            </p>
+
+            <img class="ui-shot" src="${ASSETS.troubleshoot}" alt="Setup Troubleshoot log export" />
+
+            <p class="left">To export the logs, proceed as follows:</p>
+            <ul class="corp-list">
+              <li>Plug a USB flash drive into the control panel so the log archive is saved directly onto it</li>
+              <li>Open <em>Setup &rarr; Troubleshoot</em> and press <em>Export Backend Service Logs</em></li>
+              <li>Wait for the confirmation message and remove the USB flash drive</li>
+            </ul>
+
+            <h2>5.2 Contacting support</h2>
+            <p>
+              Send the saved file to QiTech Support together with a short note on which machine
+              was affected and approximately when the fault occurred.
+            </p>
+
+            <div class="note-line">
+              <div class="note-label">Note:</div>
+              <div>
+                A quick photo of the on-screen message or of the connector on the affected machine
+                also helps the support team resolve your issue quickly.
+              </div>
+            </div>
+          `,
+        },
+      ];
+
+  const sheetsHtml = pages
+    .map((p) =>
+      renderPage({ headerTitle, pageNum: p.pageNum, bodyHtml: p.bodyHtml }),
+    )
+    .join("\n");
+
+  return `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8" />
+  <title>${docTitle}</title>
+  <style>${CSS}</style>
+</head>
+<body>
+  ${sheetsHtml}
+</body>
+</html>`;
 }
 
 async function launchBrowser() {
   try {
     return await chromium.launch({ headless: true });
   } catch {
-    const executablePath = findChromeExecutable();
-    if (!executablePath) {
-      throw new Error(
-        "No Chromium/Chrome executable found. Install Playwright Chromium or set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.",
-      );
-    }
-    return await chromium.launch({ headless: true, executablePath });
+    return await chromium.launch({
+      headless: true,
+      executablePath: findChromeBinary(),
+    });
   }
 }
 
 async function generateManuals() {
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  fs.mkdirSync(OUT_DIR, { recursive: true });
   const browser = await launchBrowser();
-
   try {
-    for (const doc of [ENGLISH_DOC, GERMAN_DOC]) {
+    for (const lang of ["de", "en"]) {
       const page = await browser.newPage();
-      await page.setContent(renderDocument(doc), { waitUntil: "load" });
-      const outPath = path.join(OUTPUT_DIR, `${doc.lang}.pdf`);
+      await page.setContent(buildHtml(lang), { waitUntil: "load" });
+      const outPath = path.join(OUT_DIR, `${lang}.pdf`);
       await page.pdf({
         path: outPath,
-        format: "A4",
+        preferCSSPageSize: true,
         printBackground: true,
         outline: true,
         tagged: true,
-        displayHeaderFooter: true,
-        headerTemplate: "<div></div>",
-        footerTemplate: `
-          <div style="width:100%;font-size:8px;color:#71717a;padding:0 15mm;display:flex;justify-content:space-between;font-family:sans-serif;">
-            <span>QiTech Control — Setup Manual (${doc.lang.toUpperCase()})</span>
-            <span><span class="pageNumber"></span> / <span class="totalPages"></span></span>
-          </div>`,
       });
       await page.close();
-      console.log(`Generated ${outPath}`);
+      const stat = fs.statSync(outPath);
+      console.log(`Generated ${outPath} (${Math.round(stat.size / 1024)} KB)`);
     }
   } finally {
     await browser.close();
