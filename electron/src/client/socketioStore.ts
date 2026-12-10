@@ -321,7 +321,11 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
 
     const clearRepolling = () => {
       const current = get().namespaces[namespace_path];
-      if (!current || current.socket !== socket || !current.repollingIntervalId) {
+      if (
+        !current ||
+        current.socket !== socket ||
+        !current.repollingIntervalId
+      ) {
         return;
       }
       clearInterval(current.repollingIntervalId);
@@ -411,6 +415,7 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
         mainNamespaceStore.setState({
           ethercatDevices: null,
           ethercatState: null,
+          ethercatFramesLost: null,
           machines: null,
           ethercatInterfaceDiscovery: null,
         });

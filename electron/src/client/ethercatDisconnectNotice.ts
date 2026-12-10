@@ -25,12 +25,18 @@ export interface EthercatFramesLostSummary {
 export type EthercatDisconnectNoticeEvent =
   | { kind: "devices_error"; message: string; ts: number }
   | { kind: "devices_done" }
-  | { kind: "state"; state: string }
+  | {
+      kind: "state";
+      state: string;
+      allSubdevicesOperational?: boolean;
+      carrierDown?: boolean;
+    }
   | {
       kind: "frames_lost";
       prev: EthercatFramesLostSummary | null;
       next: EthercatFramesLostSummary;
       ts: number;
+      busIsOp: boolean;
     }
   | { kind: "dismiss" };
 
@@ -75,24 +81,50 @@ export function resolveEthercatDisconnectNotice(
         next: current?.cause === "runtime_stopped" ? null : current,
       };
 
-    case "state":
-      if (event.state.toLowerCase() === "op") {
+    case "state": {
+      const isOp = event.state.toLowerCase() === "op";
+      if (isOp) {
+        if (current?.cause === "runtime_stopped") {
+          return { next: null };
+        }
+        if (
+          current &&
+          !current.recoveredToOp &&
+          event.allSubdevicesOperational === true &&
+          event.carrierDown !== true
+        ) {
+          return {
+            next: {
+              ...current,
+              recoveredToOp: true,
+            },
+          };
+        }
+        return { next: current };
+      }
+      if (current?.recoveredToOp) {
         return {
-          next: current?.cause === "runtime_stopped" ? null : current,
+          next: {
+            ...current,
+            recoveredToOp: false,
+          },
         };
       }
       return { next: current };
+    }
 
     case "frames_lost": {
       if (current?.cause === "runtime_stopped") {
         return { next: current };
       }
 
-      const { prev, next: payload, ts } = event;
+      const { prev, next: payload, ts, busIsOp } = event;
       const prevLinkDrops = prev?.link_drops_total ?? 0;
       const prevTotal = prev?.total ?? 0;
       const prevCarrierDown = prev?.carrier_down ?? false;
-      const prevAllOp = prev?.all_subdevices_operational ?? true;
+      const prevAllOp = prev?.all_subdevices_operational ?? false;
+      const isOperationalNow =
+        busIsOp && !payload.carrier_down && payload.all_subdevices_operational;
 
       const linkDropTriggered =
         (payload.carrier_down && !prevCarrierDown) ||
@@ -102,7 +134,7 @@ export function resolveEthercatDisconnectNotice(
         !payload.carrier_down &&
         payload.link_drops_total === prevLinkDrops &&
         (payload.total > prevTotal ||
-          (!payload.all_subdevices_operational && prevAllOp));
+          (busIsOp && !payload.all_subdevices_operational && prevAllOp));
 
       if (linkDropTriggered) {
         const title = "EtherCAT Link Drop (Cable / Connector)";
@@ -118,8 +150,7 @@ export function resolveEthercatDisconnectNotice(
             title,
             message,
             ts,
-            recoveredToOp:
-              !payload.carrier_down && payload.all_subdevices_operational,
+            recoveredToOp: isOperationalNow,
           },
           toast: shouldToast ? { title, description: message } : undefined,
         };
@@ -127,7 +158,7 @@ export function resolveEthercatDisconnectNotice(
 
       if (frameLossTriggered) {
         const title = "EtherCAT Frame Losses";
-        const message = payload.all_subdevices_operational
+        const message = isOperationalNow
           ? "EtherCAT frame losses occurred while Ethernet link remained up (bus stayed in OP)."
           : "EtherCAT frame losses occurred while Ethernet link remained up. Active machines switched to safe Standby / Heat mode.";
         const shouldToast = current === null || current.recoveredToOp;
@@ -144,18 +175,13 @@ export function resolveEthercatDisconnectNotice(
             title,
             message,
             ts,
-            recoveredToOp: payload.all_subdevices_operational,
+            recoveredToOp: isOperationalNow,
           },
           toast: shouldToast ? { title, description: message } : undefined,
         };
       }
 
-      if (
-        current &&
-        !payload.carrier_down &&
-        payload.all_subdevices_operational &&
-        !current.recoveredToOp
-      ) {
+      if (current && isOperationalNow && !current.recoveredToOp) {
         return {
           next: {
             ...current,
@@ -164,11 +190,7 @@ export function resolveEthercatDisconnectNotice(
         };
       }
 
-      if (
-        current &&
-        !payload.all_subdevices_operational &&
-        current.recoveredToOp
-      ) {
+      if (current && !isOperationalNow && current.recoveredToOp) {
         return {
           next: {
             ...current,

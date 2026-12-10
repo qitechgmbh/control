@@ -47,7 +47,7 @@ pub enum EthercatInterfaceDiscoveryEvent {
 }
 
 // --- ethercat frames lost event ---
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub struct EthercatFramesLostEvent {
     /// hard cycle failures since the runtime started
     pub total: u64,
@@ -65,21 +65,6 @@ pub struct EthercatFramesLostEvent {
     pub carrier_down: bool,
     /// true when all discovered EtherCAT subdevices are currently in OP
     pub all_subdevices_operational: bool,
-}
-
-impl Default for EthercatFramesLostEvent {
-    fn default() -> Self {
-        Self {
-            total: 0,
-            last_consecutive: 0,
-            last_failed_at: None,
-            frame_losses_total: 0,
-            rescued_retries_total: 0,
-            link_drops_total: 0,
-            carrier_down: false,
-            all_subdevices_operational: true,
-        }
-    }
 }
 
 // --- machines event ---

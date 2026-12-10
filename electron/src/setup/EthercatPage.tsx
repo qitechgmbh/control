@@ -324,7 +324,7 @@ export function EthercatPage() {
   const linkDropsTotal = ethercatFramesLost?.data.link_drops_total ?? 0;
   const carrierDown = ethercatFramesLost?.data.carrier_down ?? false;
   const allSubdevicesOperational =
-    ethercatFramesLost?.data.all_subdevices_operational ?? true;
+    ethercatFramesLost?.data.all_subdevices_operational ?? false;
 
   return (
     <Page className="pb-24">

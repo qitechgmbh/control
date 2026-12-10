@@ -215,4 +215,76 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     expect(screen.getByText("Ready (OP)")).toBeInTheDocument();
     expect(screen.getByText("Dismiss")).toBeInTheDocument();
   });
+
+  it("stays quiet during cold boot discovery when no prior disconnect happened", () => {
+    mainNamespaceStore.setState({
+      ethercatState: null,
+      ethercatFramesLost: {
+        name: "EthercatFramesLostEvent",
+        data: {
+          total: 0,
+          last_consecutive: 0,
+          last_failed_at: null,
+          frame_losses_total: 0,
+          rescued_retries_total: 0,
+          link_drops_total: 0,
+          carrier_down: false,
+          all_subdevices_operational: false,
+        },
+        ts: 1_700_000_000_000,
+      },
+      ethercatInterfaceDiscovery: {
+        name: "EthercatInterfaceDiscoveryEvent",
+        data: { Discovering: true },
+        ts: 1_700_000_000_000,
+      },
+      lastEthercatDisconnectError: null,
+    });
+
+    const { container } = render(<EthercatDisturbanceBanner />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("keeps red Disconnected banner when backend restarts while terminals remain unplugged", () => {
+    mainNamespaceStore.setState({
+      ethercatState: null,
+      ethercatFramesLost: {
+        name: "EthercatFramesLostEvent",
+        data: {
+          total: 0,
+          last_consecutive: 0,
+          last_failed_at: null,
+          frame_losses_total: 0,
+          rescued_retries_total: 0,
+          link_drops_total: 0,
+          carrier_down: false,
+          all_subdevices_operational: false,
+        },
+        ts: 1_700_000_010_000,
+      },
+      ethercatInterfaceDiscovery: {
+        name: "EthercatInterfaceDiscoveryEvent",
+        data: { Discovering: true },
+        ts: 1_700_000_010_000,
+      },
+      lastEthercatDisconnectError: {
+        cause: "link_drop",
+        title: "EtherCAT Link Drop (Cable / Connector)",
+        message: "Physical Ethernet link dropped on the EtherCAT port.",
+        ts: 1_700_000_005_000,
+        recoveredToOp: false,
+      },
+    });
+
+    render(<EthercatDisturbanceBanner />);
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.queryByText("Ready (OP)")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Searching for EtherCAT terminals — check RJ45 cable and machine power.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

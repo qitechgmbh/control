@@ -14,6 +14,8 @@ export interface EthercatDisturbanceState {
   carrierDown: boolean;
   allSubdevicesOperational: boolean;
   runtimeLost: boolean;
+  isDiscovering: boolean;
+  isDisconnectedCause: boolean;
   hasOutOfOp: boolean;
   isRecoveredToOp: boolean;
   shouldShowBanner: boolean;
@@ -45,24 +47,41 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
   const {
     ethercatFramesLost,
     ethercatState,
+    ethercatInterfaceDiscovery,
     lastEthercatDisconnectError,
     lastConnectedMachines,
     isIntentionalPreop,
   } = useMainNamespace();
   const backendConnected = useSocketioStore((s) => s.backendConnected);
 
-  const allSubdevicesOperational =
-    ethercatFramesLost?.data.all_subdevices_operational ?? true;
-  const carrierDown = ethercatFramesLost?.data.carrier_down ?? false;
   const stateLower = ethercatState?.data.State.toLowerCase();
+  const busIsOp = stateLower === "op";
+  const isDiscovering = ethercatInterfaceDiscovery?.data.Discovering === true;
+  const allSubdevicesOperational =
+    busIsOp && (ethercatFramesLost?.data.all_subdevices_operational ?? false);
+  const carrierDown = ethercatFramesLost?.data.carrier_down ?? false;
   const runtimeLost =
     stateLower === "lost" ||
     (!backendConnected &&
       (lastConnectedMachines.length > 0 ||
         lastEthercatDisconnectError !== null));
-  const hasOutOfOp = !allSubdevicesOperational || carrierDown || runtimeLost;
+  const hasOutOfOp =
+    carrierDown ||
+    runtimeLost ||
+    (busIsOp && !allSubdevicesOperational) ||
+    (lastEthercatDisconnectError !== null && !allSubdevicesOperational);
   const isRecoveredToOp =
-    !hasOutOfOp && Boolean(lastEthercatDisconnectError?.recoveredToOp);
+    busIsOp &&
+    allSubdevicesOperational &&
+    !carrierDown &&
+    !runtimeLost &&
+    Boolean(lastEthercatDisconnectError?.recoveredToOp);
+  const isDisconnectedCause =
+    carrierDown ||
+    runtimeLost ||
+    isDiscovering ||
+    lastEthercatDisconnectError?.cause === "link_drop" ||
+    lastEthercatDisconnectError?.cause === "runtime_stopped";
   const shouldShowBanner =
     !isIntentionalPreop && (Boolean(lastEthercatDisconnectError) || hasOutOfOp);
 
@@ -83,6 +102,8 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
     carrierDown,
     allSubdevicesOperational,
     runtimeLost,
+    isDiscovering,
+    isDisconnectedCause,
     hasOutOfOp,
     isRecoveredToOp,
     shouldShowBanner,
@@ -130,8 +151,8 @@ export function EthercatDisturbanceBanner() {
 
   const {
     isRecoveredToOp,
-    carrierDown,
-    runtimeLost,
+    isDiscovering,
+    isDisconnectedCause,
     title,
     message,
     lastDisconnectTs,
@@ -143,7 +164,7 @@ export function EthercatDisturbanceBanner() {
 
   const statusBadge = isRecoveredToOp
     ? "Ready (OP)"
-    : carrierDown || runtimeLost
+    : isDisconnectedCause
       ? "Disconnected"
       : "Out of OP";
 
@@ -167,7 +188,7 @@ export function EthercatDisturbanceBanner() {
               name={
                 isRecoveredToOp
                   ? "lu:CircleCheck"
-                  : carrierDown || runtimeLost
+                  : isDisconnectedCause
                     ? "lu:Unplug"
                     : "lu:TriangleAlert"
               }
@@ -194,7 +215,9 @@ export function EthercatDisturbanceBanner() {
             <p className="mt-1 text-xs font-semibold">
               {isRecoveredToOp
                 ? "Terminals ready again (OP) — machine can be started manually."
-                : "Machine controls are locked until all EtherCAT terminals return to OP."}
+                : isDiscovering
+                  ? "Searching for EtherCAT terminals — check RJ45 cable and machine power."
+                  : "Machine controls are locked until all EtherCAT terminals return to OP."}
             </p>
           </div>
         </div>
@@ -229,14 +252,13 @@ export function EthercatDisturbanceBanner() {
 }
 
 export function EthercatDisconnectOverlay() {
-  const { carrierDown, runtimeLost } = useEthercatDisturbanceState();
+  const { isDisconnectedCause } = useEthercatDisturbanceState();
   const { isReconnecting, handleReconnect } = useEthercatReconnectAction();
   const router = useRouter();
 
-  const heading =
-    carrierDown || runtimeLost
-      ? "Machine Disconnected — Controls Locked"
-      : "EtherCAT Terminal Out of OP — Controls Locked";
+  const heading = isDisconnectedCause
+    ? "Machine Disconnected — Controls Locked"
+    : "EtherCAT Terminal Out of OP — Controls Locked";
 
   return (
     <div
@@ -246,7 +268,7 @@ export function EthercatDisconnectOverlay() {
       <div className="w-full max-w-lg rounded-2xl border-2 border-red-400 bg-white/95 p-6 text-center shadow-xl">
         <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-red-100 text-red-600">
           <Icon
-            name={carrierDown || runtimeLost ? "lu:Unplug" : "lu:Lock"}
+            name={isDisconnectedCause ? "lu:Unplug" : "lu:Lock"}
             className="size-7"
           />
         </div>

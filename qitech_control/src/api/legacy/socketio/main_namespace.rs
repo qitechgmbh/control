@@ -306,9 +306,14 @@ mod tests {
     #[test]
     fn diff_ecat_frames_lost_emits_on_op_transitions_retries_link_drops_and_restarts() {
         let mut ns = MainNamespaceManager::default();
-        assert!(ns.ecat_frames_lost.all_subdevices_operational);
+        assert!(!ns.ecat_frames_lost.all_subdevices_operational);
 
         let mut report = RuntimeReport::default();
+        let initial_op = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("first operational report should flip all_subdevices_operational true");
+        assert!(initial_op.all_subdevices_operational);
+        ns.set_ecat_frames_lost(initial_op);
         assert!(ns.diff_ecat_frames_lost(&report).is_none());
 
         // Subdevice leaves OP even when failed_cycles == 0 in the current report window.

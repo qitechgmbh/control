@@ -250,13 +250,22 @@ export function mainMessageHandler(
           ethercatState: parsed,
           lastEthercatDisconnectError: resolveEthercatDisconnectNotice(
             state.lastEthercatDisconnectError,
-            { kind: "state", state: parsed.data.State },
+            {
+              kind: "state",
+              state: parsed.data.State,
+              allSubdevicesOperational:
+                state.ethercatFramesLost?.data.all_subdevices_operational ??
+                false,
+              carrierDown: state.ethercatFramesLost?.data.carrier_down ?? false,
+            },
           ).next,
         }));
       } else if (eventName === "EthercatFramesLostEvent") {
         const parsed = ethercatFramesLostEventSchema.parse(event);
         recordEthercatFramesLostEvent(parsed.data);
         const prevState = store.getState();
+        const busIsOp =
+          prevState.ethercatState?.data.State.toLowerCase() === "op";
         const resolution = resolveEthercatDisconnectNotice(
           prevState.lastEthercatDisconnectError,
           {
@@ -264,6 +273,7 @@ export function mainMessageHandler(
             prev: prevState.ethercatFramesLost?.data ?? null,
             next: parsed.data,
             ts: parsed.ts,
+            busIsOp,
           },
         );
         if (resolution.toast) {

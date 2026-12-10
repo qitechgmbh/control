@@ -122,7 +122,12 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     const handler = mainMessageHandler(store, updater);
     const ts = 1_700_000_010_000;
 
-    // Healthy baseline
+    // Healthy baseline in OP
+    handler({
+      name: "EthercatStateEvent",
+      data: { State: "op" },
+      ts,
+    });
     handler({
       name: "EthercatFramesLostEvent",
       data: {
@@ -301,6 +306,109 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     });
     expect(store.getState().machines?.data.machines).toEqual([]);
     expect(store.getState().lastConnectedMachines).toEqual([winder]);
+
+    updater.destroy();
+  });
+
+  it("does not mark link_drop recoveredToOp after backend restart while terminals stay disconnected", async () => {
+    toastErrorMock.mockReset();
+    vi.resetModules();
+
+    const { createMainNamespaceStore, mainMessageHandler } =
+      await import("@/client/mainNamespace");
+    const { ThrottledStoreUpdater } = await import("@/client/socketioStore");
+
+    const store = createMainNamespaceStore();
+    const updater = new ThrottledStoreUpdater(store);
+    const handler = mainMessageHandler(store, updater);
+    const ts = 1_700_000_100_000;
+
+    // Running in OP, then cable is unplugged
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts });
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 1,
+        last_consecutive: 1,
+        last_failed_at: ts + 100,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 1,
+        carrier_down: true,
+        all_subdevices_operational: false,
+      },
+      ts: ts + 100,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+
+    // User clicks "Restart Backend Process" while terminals remain unplugged:
+    // /main disconnects and clears transient state while preserving disconnect notice
+    store.setState({
+      ethercatDevices: null,
+      ethercatState: null,
+      ethercatFramesLost: null,
+      machines: null,
+      ethercatInterfaceDiscovery: null,
+    });
+
+    // Fresh backend boots with no cable connected -> stuck discovering
+    handler({
+      name: "EthercatInterfaceDiscoveryEvent",
+      data: { Discovering: true },
+      ts: ts + 2000,
+    });
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 0,
+        last_consecutive: 0,
+        last_failed_at: null,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 0,
+        carrier_down: false,
+        all_subdevices_operational: false,
+      },
+      ts: ts + 2000,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+
+    // Even if a stale/default payload claims all_subdevices_operational: true before OP,
+    // missing State("op") prevents false Ready (OP) recovery
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 0,
+        last_consecutive: 0,
+        last_failed_at: null,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 0,
+        carrier_down: false,
+        all_subdevices_operational: true,
+      },
+      ts: ts + 2500,
+    });
+    expect(store.getState().lastEthercatDisconnectError?.recoveredToOp).toBe(
+      false,
+    );
+
+    // Only once cable is reconnected and backend actually enters OP does it recover
+    handler({
+      name: "EthercatStateEvent",
+      data: { State: "op" },
+      ts: ts + 10000,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: true,
+    });
 
     updater.destroy();
   });

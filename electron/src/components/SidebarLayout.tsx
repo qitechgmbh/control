@@ -79,6 +79,7 @@ export function SidebarLayout() {
     machines: machinesEvent,
     ethercatState,
     ethercatDevices,
+    ethercatInterfaceDiscovery,
     isIntentionalPreop,
   } = useMainNamespace();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
@@ -174,7 +175,8 @@ export function SidebarLayout() {
   const isEthercatInitializing =
     !isIntentionalPreop &&
     !machinesEvent?.data &&
-    (ethercatDevices?.data.Initializing === true ||
+    (ethercatInterfaceDiscovery?.data.Discovering === true ||
+      ethercatDevices?.data.Initializing === true ||
       ethercatStateLower === "init" ||
       ethercatStateLower === "safeop" ||
       ethercatStateLower === "boot");
