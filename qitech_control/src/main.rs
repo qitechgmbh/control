@@ -126,13 +126,15 @@ pub async fn main() -> anyhow::Result<()> {
 pub(crate) const ETHERCAT_TARGET_CYCLE_TIME_US: u64 = 1000;
 pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 25;
 pub(crate) const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 5000;
-pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 5000;
+pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 30_000;
+pub(crate) const DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS: u64 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EthercatEnvConfig {
     pdu_timeout_ms: u64,
     max_consecutive_failures: u32,
     max_failure_duration_ms: u64,
+    sync_manager_watchdog_ms: u64,
     op_recovery_enabled: bool,
 }
 
@@ -156,6 +158,13 @@ impl EthercatEnvConfig {
                 "ETHERCAT_MAX_FAILURE_DURATION_MS",
                 env::var("ETHERCAT_MAX_FAILURE_DURATION_MS").ok().as_deref(),
                 DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
+            ),
+            sync_manager_watchdog_ms: parse_env_positive_u64(
+                "ETHERCAT_SYNC_MANAGER_WATCHDOG_MS",
+                env::var("ETHERCAT_SYNC_MANAGER_WATCHDOG_MS")
+                    .ok()
+                    .as_deref(),
+                DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS,
             ),
             op_recovery_enabled: parse_env_bool(
                 "ETHERCAT_OP_RECOVERY_ENABLED",
@@ -274,6 +283,7 @@ fn log_startup_environment(stay_in_preop: bool, ecat_env: &EthercatEnvConfig) {
         ethercat_pdu_timeout_ms = ecat_env.pdu_timeout_ms,
         ethercat_max_consecutive_failures = ecat_env.max_consecutive_failures,
         ethercat_max_failure_duration_ms = ecat_env.max_failure_duration_ms,
+        ethercat_sync_manager_watchdog_ms = ecat_env.sync_manager_watchdog_ms,
         ethercat_op_recovery_enabled = ecat_env.op_recovery_enabled,
         "qitech-control-server startup environment"
     );
@@ -306,6 +316,9 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
             allowed_identities: None,
             ..OpRecoveryConfig::default()
         },
+        default_sync_manager_watchdog: Some(Duration::from_millis(
+            ecat_env.sync_manager_watchdog_ms,
+        )),
     };
 
     EtherCATConfig {
@@ -320,8 +333,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_pdu_timeout_is_25_ms() {
+    fn default_ethercat_timing_constants_match_robustness_spec() {
         assert_eq!(DEFAULT_ETHERCAT_PDU_TIMEOUT_MS, 25);
+        assert_eq!(DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS, 30_000);
+        assert_eq!(DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS, 400);
     }
 
     #[test]

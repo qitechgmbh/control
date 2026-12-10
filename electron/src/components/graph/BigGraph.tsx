@@ -442,11 +442,11 @@ export function BigGraph({
       if (normalizedSeries.length > 1) {
         return cursorValues[seriesIndex] !== null
           ? cursorValues[seriesIndex]
-          : series.newData?.current?.value;
+          : (series.headerValue ?? series.newData?.current?.value);
       } else {
         return cursorValue !== null
           ? cursorValue
-          : series.newData?.current?.value;
+          : (series.headerValue ?? series.newData?.current?.value);
       }
     },
     [normalizedSeries, cursorValues, cursorValue],

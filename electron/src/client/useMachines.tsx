@@ -62,7 +62,7 @@ export function useMachines(): UseMachine[] {
 
 /**
  * Returns the last known connected machines when the EtherCAT bus or backend
- * has disconnected (> 5 s) so the sidebar keeps `<Machine> (Link Lost)` entries
+ * has disconnected (> 30 s) so the sidebar keeps `<Machine> (Link Lost)` entries
  * with click-to-reconnect instead of making machines vanish silently.
  */
 export function useLinkLostMachines(): UseMachine[] {

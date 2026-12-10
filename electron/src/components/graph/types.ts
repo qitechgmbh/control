@@ -80,6 +80,8 @@ export type SeriesData = {
   title?: string;
   color?: string;
   lines?: GraphLine[];
+  /** Optional value shown in the series header pill when not hovering over a historical point. */
+  headerValue?: number;
 };
 
 export type DataSeries = SeriesData | SeriesData[];

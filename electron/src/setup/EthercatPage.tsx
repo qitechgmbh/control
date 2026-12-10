@@ -68,6 +68,7 @@ function EthercatFrameSkipsSection({
         newData: linkDropsPerSec,
         title: "Link Drops",
         color: "#7c3aed",
+        headerValue: linkDropsTotal,
       },
       {
         newData: framesLostPerSec,
@@ -80,7 +81,7 @@ function EthercatFrameSkipsSection({
         color: "#f59e0b",
       },
     ],
-    [linkDropsPerSec, framesLostPerSec, maxConsecutivePerSec],
+    [linkDropsPerSec, linkDropsTotal, framesLostPerSec, maxConsecutivePerSec],
   );
 
   return (

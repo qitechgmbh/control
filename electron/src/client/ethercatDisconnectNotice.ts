@@ -56,7 +56,7 @@ export function resolveEthercatDisconnectNotice(
         ? "EtherCAT Link Lost — Runtime Stopped"
         : "EtherCAT Runtime Stopped";
       const message = isLinkDrop
-        ? `Physical Ethernet link dropped (> 5 s). ${event.message}`
+        ? `Physical Ethernet link dropped (> 30 s). ${event.message}`
         : event.message;
       return {
         next: {

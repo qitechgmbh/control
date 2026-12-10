@@ -139,10 +139,6 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
     }
 }
 
-/// Tested upper-safe SyncManager watchdog timeout for Beckhoff EL7031 / EL7031-0030 / EL7041-0052
-/// (EL7031-0030 firmware rejects values above ~400-410 ms with AL status 0x001F).
-const STEPPER_SYNC_MANAGER_WATCHDOG: Duration = Duration::from_millis(400);
-
 // --- hardware ---
 fn check_sdo_writes<I: std::fmt::Debug, E: std::fmt::Display>(
     device_name: &str,
@@ -198,9 +194,6 @@ fn init_el7031_0030(
     interface
         .enable_dc_sync0(addr)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    interface
-        .set_sync_manager_watchdog(addr, STEPPER_SYNC_MANAGER_WATCHDOG)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     dev.borrow_mut().set_config(config);
     Ok(dev)
 }
@@ -232,9 +225,6 @@ fn init_el7041(
 
     interface
         .enable_dc_sync0(addr)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    interface
-        .set_sync_manager_watchdog(addr, STEPPER_SYNC_MANAGER_WATCHDOG)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
 
     Ok(dev)
@@ -269,9 +259,6 @@ fn init_el7031(
     interface
         .enable_dc_sync0(addr)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    interface
-        .set_sync_manager_watchdog(addr, STEPPER_SYNC_MANAGER_WATCHDOG)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
 
     Ok(dev)
 }
@@ -305,19 +292,6 @@ fn init_el7031_0030_spool(
     interface
         .enable_dc_sync0(addr)
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-    interface
-        .set_sync_manager_watchdog(addr, STEPPER_SYNC_MANAGER_WATCHDOG)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
 
     Ok(dev)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stepper_sync_manager_watchdog_stays_within_el7031_0030_firmware_limit() {
-        assert_eq!(STEPPER_SYNC_MANAGER_WATCHDOG, Duration::from_millis(400));
-    }
 }

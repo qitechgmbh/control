@@ -242,7 +242,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     updater.destroy();
   });
 
-  it("retains lastConnectedMachines when machines list empties on >5s bus disconnect", async () => {
+  it("retains lastConnectedMachines when machines list empties on >30s bus disconnect and reports > 30 s", async () => {
     toastErrorMock.mockReset();
     vi.resetModules();
 
@@ -269,11 +269,35 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     });
     expect(store.getState().lastConnectedMachines).toEqual([winder]);
 
+    // Link drop followed by fatal runtime stop reports > 30 s
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 1,
+        last_consecutive: 1,
+        last_failed_at: 1_700_000_021_000,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 1,
+        carrier_down: true,
+        all_subdevices_operational: false,
+      },
+      ts: 1_700_000_021_000,
+    });
+    handler({
+      name: "EthercatDevicesEvent",
+      data: { Error: "EtherCAT runtime stopped" },
+      ts: 1_700_000_051_000,
+    });
+    expect(store.getState().lastEthercatDisconnectError?.message).toContain(
+      "(> 30 s)",
+    );
+
     // Bus lost -> backend broadcasts empty machines array
     handler({
       name: "MachinesEvent",
       data: { machines: [] },
-      ts: 1_700_000_026_000,
+      ts: 1_700_000_051_000,
     });
     expect(store.getState().machines?.data.machines).toEqual([]);
     expect(store.getState().lastConnectedMachines).toEqual([winder]);
