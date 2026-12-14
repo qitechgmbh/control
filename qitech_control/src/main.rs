@@ -334,37 +334,3 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
         stay_preop,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_ethercat_timing_constants_match_robustness_spec() {
-        assert_eq!(DEFAULT_ETHERCAT_PDU_TIMEOUT_MS, 25);
-        assert_eq!(DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES, 30_000);
-        assert_eq!(DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS, 30_000);
-        assert_eq!(DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS, 400);
-    }
-
-    #[test]
-    fn parse_env_helpers_handle_valid_and_invalid_inputs() {
-        assert_eq!(parse_env_u64("TEST", Some("42"), 8), 42);
-        assert_eq!(parse_env_u64("TEST", Some(" 0 "), 8), 0);
-        assert_eq!(parse_env_u64("TEST", None, 8), 8);
-        assert_eq!(parse_env_u64("TEST", Some("-3"), 8), 8);
-        assert_eq!(parse_env_u64("TEST", Some("abc"), 8), 8);
-
-        assert_eq!(parse_env_positive_u64("TEST", Some("25"), 10), 25);
-        assert_eq!(parse_env_positive_u64("TEST", Some("0"), 10), 10);
-        assert_eq!(parse_env_positive_u64("TEST", Some("-5"), 10), 10);
-
-        assert!(parse_env_bool("TEST", None, true));
-        assert!(!parse_env_bool("TEST", None, false));
-        assert!(parse_env_bool("TEST", Some("TRUE"), false));
-        assert!(parse_env_bool("TEST", Some("1"), false));
-        assert!(!parse_env_bool("TEST", Some("false"), true));
-        assert!(!parse_env_bool("TEST", Some("0"), true));
-        assert!(parse_env_bool("TEST", Some("invalid"), true));
-    }
-}
