@@ -110,12 +110,25 @@ impl Spool {
         }
     }
 
-    pub fn is_bus_operational(&self) -> bool {
+    pub(super) fn is_bus_operational(&self) -> bool {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
     }
 
-    pub fn halt_for_sensor_fault(&mut self) {
+    pub(super) fn halt_for_sensor_fault(&mut self) {
         self.halt_velocity("tension arm fault");
+    }
+
+    pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
+        if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
+            return;
+        }
+        self.speed_controller.update(dt, puller, tension_arm);
+        self.update_progress(dt, puller);
+        self.sync();
+    }
+
+    pub fn reset_progress(&mut self) {
+        self.progress.set(Length::ZERO);
     }
 
     fn halt_velocity(&mut self, reason: &'static str) {
@@ -131,18 +144,13 @@ impl Spool {
         if !StepperVelocityEL70x1Device::is_bus_operational(&*dev) {
             return false;
         }
-        dev.get_input(Self::PORT)
-            .map(|input| input.ready && !input.error)
-            .unwrap_or(false)
-    }
-
-    pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
-        if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
-            return;
-        }
-        self.speed_controller.update(dt, puller, tension_arm);
-        self.update_progress(dt, puller);
-        self.sync();
+        dev.get_input(Self::PORT).map_or_else(
+            |err| {
+                tracing::trace!(?err, "Spool drive status input unavailable");
+                false
+            },
+            |input| input.ready && !input.error,
+        )
     }
 
     fn update_progress(&mut self, dt: Duration, puller: &Puller) {
@@ -165,9 +173,5 @@ impl Spool {
             .set_speed(Self::PORT, steps_per_second);
 
         self.velocity.set(angular_velocity.abs());
-    }
-
-    pub fn reset_progress(&mut self) {
-        self.progress.set(Length::ZERO);
     }
 }

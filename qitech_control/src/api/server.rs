@@ -40,32 +40,6 @@ impl Server {
     }
 }
 
-/// Waits until runtime loss is signaled on `rx`, then sleeps `flush_delay` so Socket.IO can flush.
-pub(crate) async fn wait_for_runtime_loss(mut rx: watch::Receiver<bool>, flush_delay: Duration) {
-    while !*rx.borrow_and_update() {
-        if rx.changed().await.is_err() {
-            return;
-        }
-    }
-    tokio::time::sleep(flush_delay).await;
-}
-
-/// Serves `router` on `listener` until runtime loss triggers shutdown after `flush_delay`.
-///
-/// Uses `tokio::select!` rather than `with_graceful_shutdown` alone so long-lived Socket.IO
-/// connections do not hold the process open past the flush window.
-pub(crate) async fn serve_until_runtime_loss(
-    listener: TcpListener,
-    router: axum::Router,
-    runtime_lost_rx: watch::Receiver<bool>,
-    flush_delay: Duration,
-) -> std::io::Result<()> {
-    tokio::select! {
-        result = axum::serve(listener, router) => result,
-        () = wait_for_runtime_loss(runtime_lost_rx, flush_delay) => Ok(()),
-    }
-}
-
 impl Actor for Server {
     async fn run(self, ctx: ActorContext) {
         let router = axum::Router::new()
@@ -106,12 +80,39 @@ impl Actor for Server {
     }
 }
 
+/// Serves `router` on `listener` until runtime loss triggers shutdown after `flush_delay`.
+///
+/// Uses `tokio::select!` rather than `with_graceful_shutdown` alone so long-lived Socket.IO
+/// connections do not hold the process open past the flush window.
+async fn serve_until_runtime_loss(
+    listener: TcpListener,
+    router: axum::Router,
+    runtime_lost_rx: watch::Receiver<bool>,
+    flush_delay: Duration,
+) -> std::io::Result<()> {
+    tokio::select! {
+        result = axum::serve(listener, router) => result,
+        () = wait_for_runtime_loss(runtime_lost_rx, flush_delay) => Ok(()),
+    }
+}
+
+/// Waits until runtime loss is signaled on `rx`, then sleeps `flush_delay` so Socket.IO can flush.
+async fn wait_for_runtime_loss(mut rx: watch::Receiver<bool>, flush_delay: Duration) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+    tokio::time::sleep(flush_delay).await;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
     use axum::routing::get;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
+
+    use super::*;
 
     #[tokio::test]
     async fn serve_until_runtime_loss_exits_promptly_with_open_client() {
@@ -126,7 +127,7 @@ mod tests {
             listener,
             router,
             rx,
-            Duration::from_millis(40),
+            Duration::ZERO,
         ));
 
         let mut client = TcpStream::connect(addr).await.expect("connect loopback");

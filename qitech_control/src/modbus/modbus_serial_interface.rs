@@ -227,6 +227,177 @@ impl ModbusSerialInterface {
         self.response.as_ref()
     }
 
+    pub fn act(&mut self, now_ts: Instant, serial_interface: &mut dyn SerialInterfaceDevice) {
+        let elapsed = now_ts.duration_since(self.last_ts);
+
+        let timeout = self.calculate_modbus_rtu_timeout(
+            Duration::from_nanos(self.last_message_delay),
+            self.last_message_size,
+        );
+
+        let Some(timeout) = timeout else { return };
+
+        if self.should_wait_before_step(now_ts, elapsed, timeout) {
+            return;
+        }
+
+        self.last_ts = now_ts;
+        self.response = None;
+        match self.state {
+            State::WaitingForResponse => self.poll_waiting_response(now_ts, serial_interface),
+            State::ReadyToSend => self.dispatch_next_request(now_ts, serial_interface),
+            State::WaitingForReceiveAccept => self.complete_receive_accept(now_ts),
+            State::WaitingForRequestAccept => {
+                self.poll_waiting_request_accept(now_ts, serial_interface);
+            }
+            State::Reinitializing => self.poll_reinitializing(now_ts, serial_interface),
+            State::Uninitialized => {}
+        }
+    }
+
+    // Enforce inter-frame silent time before sending and wait for the initial
+    // RTU response delay once upon entering WaitingForResponse (without
+    // re-arming a full extra_delay wait on every subsequent poll).
+    fn should_wait_before_step(
+        &self,
+        now_ts: Instant,
+        elapsed: Duration,
+        timeout: Duration,
+    ) -> bool {
+        match self.state {
+            State::ReadyToSend => elapsed < timeout,
+            State::WaitingForResponse => {
+                now_ts.saturating_duration_since(self.state_entered_at) < timeout
+            }
+            State::Uninitialized
+            | State::Reinitializing
+            | State::WaitingForReceiveAccept
+            | State::WaitingForRequestAccept => false,
+        }
+    }
+
+    fn poll_waiting_response(
+        &mut self,
+        now_ts: Instant,
+        serial_interface: &mut dyn SerialInterfaceDevice,
+    ) {
+        if let Ok(response) = self.read_modbus_response(serial_interface) {
+            self.response = Some(response);
+            self.consecutive_stalls = 0;
+            self.state_entered_at = now_ts;
+            return;
+        }
+
+        self.response = None;
+        if self.no_response_expected {
+            self.state = State::ReadyToSend;
+            self.state_entered_at = now_ts;
+            return;
+        }
+
+        let stall_timeout = self.response_stall_timeout();
+        if now_ts.saturating_duration_since(self.state_entered_at) < stall_timeout {
+            return;
+        }
+
+        self.record_stall_and_reinit(
+            now_ts,
+            serial_interface,
+            "Modbus response stalled; re-initializing EL6021 serial handshake",
+            Some(stall_timeout),
+        );
+    }
+
+    fn dispatch_next_request(
+        &mut self,
+        now_ts: Instant,
+        serial_interface: &mut dyn SerialInterfaceDevice,
+    ) {
+        self.send_modbus_request(serial_interface);
+        self.state_entered_at = now_ts;
+        self.request_map.remove(&self.last_message_id);
+        self.request_metadata_map.remove(&self.last_message_id);
+        self.increment_ignored_times();
+    }
+
+    fn complete_receive_accept(&mut self, now_ts: Instant) {
+        // Waste at least one Ethercat Cycle here to ensure that request/response stay in sync
+        self.state = State::ReadyToSend;
+        self.state_entered_at = now_ts;
+    }
+
+    fn poll_waiting_request_accept(
+        &mut self,
+        now_ts: Instant,
+        serial_interface: &mut dyn SerialInterfaceDevice,
+    ) {
+        // An empty vec is used to check if we are finished with writing the message
+        // This is to keep the Serialinterface more simple
+        let Ok(finished) = serial_interface.serial_interface_write_message(0, vec![]) else {
+            self.begin_reinit(now_ts, serial_interface);
+            return;
+        };
+
+        if finished {
+            self.state = State::WaitingForResponse;
+            self.state_entered_at = now_ts;
+            return;
+        }
+
+        if now_ts.saturating_duration_since(self.state_entered_at) >= TRANSACTION_STALL_TIMEOUT {
+            self.record_stall_and_reinit(
+                now_ts,
+                serial_interface,
+                "Modbus request accept stalled; re-initializing EL6021 serial handshake",
+                None,
+            );
+        }
+    }
+
+    fn poll_reinitializing(
+        &mut self,
+        now_ts: Instant,
+        serial_interface: &mut dyn SerialInterfaceDevice,
+    ) {
+        if serial_interface.serial_interface_initialize(0) {
+            while serial_interface.serial_interface_read_message(0).is_some() {}
+            self.initialize_communication_settings(serial_interface);
+            self.state = State::ReadyToSend;
+            self.state_entered_at = now_ts;
+            return;
+        }
+
+        if now_ts.saturating_duration_since(self.state_entered_at) >= REINIT_TIMEOUT {
+            self.record_stall_and_reinit(
+                now_ts,
+                serial_interface,
+                "EL6021 serial re-initialization timed out; restarting init handshake",
+                Some(REINIT_TIMEOUT),
+            );
+        }
+    }
+
+    fn record_stall_and_reinit(
+        &mut self,
+        now_ts: Instant,
+        serial_interface: &mut dyn SerialInterfaceDevice,
+        message: &'static str,
+        timeout: Option<Duration>,
+    ) {
+        self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+        if Self::should_log_stall(self.consecutive_stalls) {
+            let timeout_ms =
+                timeout.map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+            tracing::warn!(
+                last_message_id = self.last_message_id,
+                consecutive_stalls = self.consecutive_stalls,
+                timeout_ms,
+                "{message}"
+            );
+        }
+        self.begin_reinit(now_ts, serial_interface);
+    }
+
     fn response_stall_timeout(&self) -> Duration {
         TRANSACTION_STALL_TIMEOUT + Duration::from_nanos(self.last_message_delay)
     }
@@ -246,135 +417,14 @@ impl ModbusSerialInterface {
         }
         self.state_entered_at = now_ts;
     }
-
-    pub fn act(&mut self, now_ts: Instant, serial_interface: &mut dyn SerialInterfaceDevice) {
-        let elapsed = now_ts.duration_since(self.last_ts);
-
-        let timeout = self.calculate_modbus_rtu_timeout(
-            Duration::from_nanos(self.last_message_delay),
-            self.last_message_size,
-        );
-
-        let Some(timeout) = timeout else { return };
-
-        // Enforce inter-frame silent time before sending and wait for the initial
-        // RTU response delay once upon entering WaitingForResponse (without
-        // re-arming a full extra_delay wait on every subsequent poll).
-        let should_wait = match self.state {
-            State::ReadyToSend => elapsed < timeout,
-            State::WaitingForResponse => {
-                now_ts.saturating_duration_since(self.state_entered_at) < timeout
-            }
-            State::Uninitialized
-            | State::Reinitializing
-            | State::WaitingForReceiveAccept
-            | State::WaitingForRequestAccept => false,
-        };
-        if should_wait {
-            return;
-        }
-
-        self.last_ts = now_ts;
-        self.response = None;
-        match self.state {
-            State::WaitingForResponse => match self.read_modbus_response(serial_interface) {
-                Ok(response) => {
-                    self.response = Some(response);
-                    self.consecutive_stalls = 0;
-                    self.state_entered_at = now_ts;
-                }
-
-                Err(_) => {
-                    self.response = None;
-                    if self.no_response_expected {
-                        self.state = State::ReadyToSend;
-                        self.state_entered_at = now_ts;
-                    } else if now_ts.saturating_duration_since(self.state_entered_at)
-                        >= self.response_stall_timeout()
-                    {
-                        self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
-                        if Self::should_log_stall(self.consecutive_stalls) {
-                            tracing::warn!(
-                                last_message_id = self.last_message_id,
-                                consecutive_stalls = self.consecutive_stalls,
-                                stall_timeout_ms = self.response_stall_timeout().as_millis() as u64,
-                                "Modbus response stalled; re-initializing EL6021 serial handshake"
-                            );
-                        }
-                        self.begin_reinit(now_ts, serial_interface);
-                    }
-                }
-            },
-            State::ReadyToSend => {
-                self.send_modbus_request(serial_interface);
-                self.state_entered_at = now_ts;
-                // Remove the sent request
-                self.request_map.remove(&self.last_message_id);
-                self.request_metadata_map.remove(&self.last_message_id);
-                self.increment_ignored_times();
-            }
-            State::WaitingForReceiveAccept => {
-                // Waste at least one Ethercat Cycle here to ensure that request/response stay in sync
-                self.state = State::ReadyToSend;
-                self.state_entered_at = now_ts;
-            }
-            State::WaitingForRequestAccept => {
-                // An empty vec is used to check if we are finished with writing the message
-                // This is to keep the Serialinterface more simple
-                match serial_interface.serial_interface_write_message(0, vec![]) {
-                    Ok(finished) if finished => {
-                        self.state = State::WaitingForResponse;
-                        self.state_entered_at = now_ts;
-                    }
-                    Ok(_)
-                        if now_ts.saturating_duration_since(self.state_entered_at)
-                            >= TRANSACTION_STALL_TIMEOUT =>
-                    {
-                        self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
-                        if Self::should_log_stall(self.consecutive_stalls) {
-                            tracing::warn!(
-                                last_message_id = self.last_message_id,
-                                consecutive_stalls = self.consecutive_stalls,
-                                "Modbus request accept stalled; re-initializing EL6021 serial handshake"
-                            );
-                        }
-                        self.begin_reinit(now_ts, serial_interface);
-                    }
-                    Err(_) => {
-                        self.begin_reinit(now_ts, serial_interface);
-                    }
-                    _ => {} // Still waiting
-                }
-            }
-            State::Reinitializing => {
-                if serial_interface.serial_interface_initialize(0) {
-                    while serial_interface.serial_interface_read_message(0).is_some() {}
-                    self.initialize_communication_settings(serial_interface);
-                    self.state = State::ReadyToSend;
-                    self.state_entered_at = now_ts;
-                } else if now_ts.saturating_duration_since(self.state_entered_at) >= REINIT_TIMEOUT
-                {
-                    self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
-                    if Self::should_log_stall(self.consecutive_stalls) {
-                        tracing::warn!(
-                            consecutive_stalls = self.consecutive_stalls,
-                            reinit_timeout_ms = REINIT_TIMEOUT.as_millis() as u64,
-                            "EL6021 serial re-initialization timed out; restarting init handshake"
-                        );
-                    }
-                    self.begin_reinit(now_ts, serial_interface);
-                }
-            }
-            State::Uninitialized => {}
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use qitech_lib::ethercat_hal::DeviceError;
+
     use super::*;
     use crate::modbus::ModbusFunctionCode;
-    use qitech_lib::ethercat_hal::DeviceError;
 
     struct StubSerialInterface {
         write_finished: bool,
@@ -484,7 +534,7 @@ mod tests {
             d.rxpdo
                 .com_rx_pdo_map_22_byte
                 .as_ref()
-                .unwrap()
+                .expect("EL6021 default RxPDO 22-byte map should be present")
                 .control
                 .init_request
         };
@@ -492,7 +542,7 @@ mod tests {
             d.txpdo
                 .com_tx_pdo_map_22_byte
                 .as_mut()
-                .unwrap()
+                .expect("EL6021 default TxPDO 22-byte map should be present")
                 .status
                 .init_accepted = v;
         };
@@ -575,7 +625,11 @@ mod tests {
         assert_eq!(dev.writes, 2);
         assert_eq!(iface.last_message_id, 2);
         assert!(matches!(iface.state, State::WaitingForRequestAccept));
-        assert_eq!(dev.written_messages.last().unwrap()[1], 0x06);
+        let last_written = dev
+            .written_messages
+            .last()
+            .expect("queued reset request should have been written");
+        assert_eq!(last_written[1], 0x06);
     }
 
     #[test]
@@ -589,7 +643,7 @@ mod tests {
             d.rxpdo
                 .com_rx_pdo_map_22_byte
                 .as_ref()
-                .unwrap()
+                .expect("EL6021 default RxPDO 22-byte map should be present")
                 .control
                 .init_request
         };
@@ -597,7 +651,7 @@ mod tests {
             d.txpdo
                 .com_tx_pdo_map_22_byte
                 .as_mut()
-                .unwrap()
+                .expect("EL6021 default TxPDO 22-byte map should be present")
                 .status
                 .init_accepted = v;
         };

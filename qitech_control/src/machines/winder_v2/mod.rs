@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use qitech_framework::MachineIdentification;
@@ -60,6 +62,7 @@ pub struct WinderV1<const VARIANT: usize> {
     pub(super) mode: StateProperty<Mode>,
     pub(super) spool_automatic_action: SpoolAutomaticAction,
     pub(super) degraded_active: bool,
+    pub(super) ethercat_all_op: Rc<Cell<bool>>,
 
     // --- subscriptions ---
     pub(super) laser_subscription: Option<LaserSubscription>,
@@ -85,20 +88,16 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
-        if !matches!(self.mode.get(), Mode::Standby)
-            && (!self.spool.is_bus_operational()
-                || !self.puller.is_bus_operational()
-                || !self.traverse.is_bus_operational())
-        {
+        if !matches!(self.mode.get(), Mode::Standby) && !self.is_bus_operational() {
             tracing::warn!(
                 mode = ?self.mode.get(),
+                ethercat_all_op = self.ethercat_all_op.get(),
                 spool_op = self.spool.is_bus_operational(),
                 puller_op = self.puller.is_bus_operational(),
                 traverse_op = self.traverse.is_bus_operational(),
-                "Winder stepper subdevice left OP; switching to Standby"
+                "Winder EtherCAT subdevice left OP; switching to Standby"
             );
-            _ = self.set_mode(Mode::Standby);
-            return Ok(());
+            return self.set_mode(Mode::Standby);
         }
 
         let mut degraded_error = self.tension_arm.update().err();
@@ -160,12 +159,16 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
 }
 
 impl<const VARIANT: usize> WinderV1<VARIANT> {
+    fn is_bus_operational(&self) -> bool {
+        self.ethercat_all_op.get()
+            && self.spool.is_bus_operational()
+            && self.puller.is_bus_operational()
+            && self.traverse.is_bus_operational()
+    }
+
     fn can_activate_axes(&self) -> OperationCapability {
-        if !self.spool.is_bus_operational()
-            || !self.puller.is_bus_operational()
-            || !self.traverse.is_bus_operational()
-        {
-            return OperationCapability::forbidden("stepper subdevice is not in OP");
+        if !self.is_bus_operational() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
         }
 
         OperationCapability::Allowed
@@ -198,10 +201,10 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
         {
             tracing::warn!(
                 ?mode,
-                "Refusing Winder mode activation while stepper subdevice is not in OP"
+                "Refusing Winder mode activation while EtherCAT subdevice is not in OP"
             );
             return Err(ActError {
-                kind: ActErrorKind::Custom("stepper subdevice is not in OP".to_string()),
+                kind: ActErrorKind::Custom("EtherCAT subdevice is not in OP".to_string()),
                 impact: ActErrorImpact::Degraded,
             });
         }
@@ -244,7 +247,13 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
             if !matches!(self.can_activate_axes(), OperationCapability::Allowed) {
                 return;
             }
-            _ = self.set_mode(new_mode);
+            if let Err(err) = self.set_mode(new_mode) {
+                tracing::warn!(
+                    ?new_mode,
+                    ?err,
+                    "Failed to apply spool automatic action mode"
+                );
+            }
         }
     }
 }

@@ -109,9 +109,13 @@ impl Puller {
             let mut dev = self.device.borrow_mut();
             dev.set_enabled(Self::PORT, enabled);
             if !enabled {
-                let _ = self.acceleration_controller.reset(Velocity::ZERO);
+                if let Err(err) = self.acceleration_controller.reset(Velocity::ZERO) {
+                    tracing::warn!(?err, "Failed to reset puller acceleration controller");
+                }
                 self.speed.set(Velocity::ZERO);
-                let _ = dev.set_speed(Self::PORT, 0.0);
+                if let Err(err) = dev.set_speed(Self::PORT, 0.0) {
+                    tracing::warn!(?err, "Failed to zero puller velocity");
+                }
             }
         }
     }
@@ -150,7 +154,7 @@ impl Puller {
         self.speed.set(speed);
     }
 
-    pub fn is_bus_operational(&self) -> bool {
+    pub(super) fn is_bus_operational(&self) -> bool {
         StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
     }
 

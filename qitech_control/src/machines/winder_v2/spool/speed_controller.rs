@@ -142,7 +142,7 @@ impl SpeedController {
         self.enabled.set(enabled);
     }
 
-    pub fn reset_ramp(&mut self) {
+    pub(super) fn reset_ramp(&mut self) {
         self.sa_adaptive
             .acceleration_controller
             .reset(AngularVelocity::ZERO);

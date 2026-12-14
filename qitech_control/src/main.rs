@@ -123,11 +123,11 @@ pub async fn main() -> anyhow::Result<()> {
     }
 }
 
-pub(crate) const ETHERCAT_TARGET_CYCLE_TIME_US: u64 = 1000;
-pub(crate) const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 25;
-pub(crate) const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 5000;
-pub(crate) const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 30_000;
-pub(crate) const DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS: u64 = 400;
+const ETHERCAT_TARGET_CYCLE_TIME_US: u64 = 1000;
+const DEFAULT_ETHERCAT_PDU_TIMEOUT_MS: u64 = 25;
+const DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES: u64 = 30_000;
+const DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS: u64 = 30_000;
+const DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS: u64 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EthercatEnvConfig {
@@ -143,63 +143,71 @@ impl EthercatEnvConfig {
         Self {
             pdu_timeout_ms: parse_env_positive_u64(
                 "ETHERCAT_PDU_TIMEOUT_MS",
-                env::var("ETHERCAT_PDU_TIMEOUT_MS").ok().as_deref(),
+                read_env_var("ETHERCAT_PDU_TIMEOUT_MS").as_deref(),
                 DEFAULT_ETHERCAT_PDU_TIMEOUT_MS,
             ),
             max_consecutive_failures: parse_env_u64(
                 "ETHERCAT_MAX_CONSECUTIVE_FAILURES",
-                env::var("ETHERCAT_MAX_CONSECUTIVE_FAILURES")
-                    .ok()
-                    .as_deref(),
+                read_env_var("ETHERCAT_MAX_CONSECUTIVE_FAILURES").as_deref(),
                 DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES,
             )
             .min(u32::MAX as u64) as u32,
             max_failure_duration_ms: parse_env_positive_u64(
                 "ETHERCAT_MAX_FAILURE_DURATION_MS",
-                env::var("ETHERCAT_MAX_FAILURE_DURATION_MS").ok().as_deref(),
+                read_env_var("ETHERCAT_MAX_FAILURE_DURATION_MS").as_deref(),
                 DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS,
             ),
             sync_manager_watchdog_ms: parse_env_positive_u64(
                 "ETHERCAT_SYNC_MANAGER_WATCHDOG_MS",
-                env::var("ETHERCAT_SYNC_MANAGER_WATCHDOG_MS")
-                    .ok()
-                    .as_deref(),
+                read_env_var("ETHERCAT_SYNC_MANAGER_WATCHDOG_MS").as_deref(),
                 DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS,
             ),
             op_recovery_enabled: parse_env_bool(
                 "ETHERCAT_OP_RECOVERY_ENABLED",
-                env::var("ETHERCAT_OP_RECOVERY_ENABLED").ok().as_deref(),
+                read_env_var("ETHERCAT_OP_RECOVERY_ENABLED").as_deref(),
                 true,
             ),
         }
     }
 }
 
-pub(crate) fn parse_env_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
-    let Some(value) = raw else {
-        return default;
-    };
-    match value.trim().parse::<u64>() {
-        Ok(parsed) => parsed,
-        Err(_) => {
+fn read_env_var(name: &str) -> Option<String> {
+    env::var(name).map(Some).unwrap_or_else(|err| {
+        if matches!(err, env::VarError::NotUnicode(_)) {
             tracing::warn!(
                 env = name,
-                value,
-                default,
-                "Invalid u64 environment variable; falling back to default"
+                "Non-UTF-8 environment variable; falling back to default"
             );
-            default
         }
-    }
+        None
+    })
 }
 
-pub(crate) fn parse_env_positive_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
+fn parse_env_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
     let Some(value) = raw else {
         return default;
     };
-    match value.trim().parse::<u64>() {
-        Ok(parsed) if parsed > 0 => parsed,
-        _ => {
+    value.trim().parse::<u64>().unwrap_or_else(|_| {
+        tracing::warn!(
+            env = name,
+            value,
+            default,
+            "Invalid u64 environment variable; falling back to default"
+        );
+        default
+    })
+}
+
+fn parse_env_positive_u64(name: &str, raw: Option<&str>, default: u64) -> u64 {
+    let Some(value) = raw else {
+        return default;
+    };
+    value
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| ())
+        .and_then(|parsed| if parsed > 0 { Ok(parsed) } else { Err(()) })
+        .unwrap_or_else(|()| {
             tracing::warn!(
                 env = name,
                 value,
@@ -207,11 +215,10 @@ pub(crate) fn parse_env_positive_u64(name: &str, raw: Option<&str>, default: u64
                 "Invalid positive u64 environment variable; falling back to default"
             );
             default
-        }
-    }
+        })
 }
 
-pub(crate) fn parse_env_bool(name: &str, raw: Option<&str>, default: bool) -> bool {
+fn parse_env_bool(name: &str, raw: Option<&str>, default: bool) -> bool {
     let Some(value) = raw else {
         return default;
     };
@@ -335,6 +342,7 @@ mod tests {
     #[test]
     fn default_ethercat_timing_constants_match_robustness_spec() {
         assert_eq!(DEFAULT_ETHERCAT_PDU_TIMEOUT_MS, 25);
+        assert_eq!(DEFAULT_ETHERCAT_MAX_CONSECUTIVE_FAILURES, 30_000);
         assert_eq!(DEFAULT_ETHERCAT_MAX_FAILURE_DURATION_MS, 30_000);
         assert_eq!(DEFAULT_ETHERCAT_SYNC_MANAGER_WATCHDOG_MS, 400);
     }

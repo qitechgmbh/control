@@ -65,11 +65,33 @@ impl AquapathV1 {
         [&mut self.left, &mut self.right]
     }
 
-    fn can_enter_auto(&self) -> OperationCapability {
+    fn require_ethercat_op(&self) -> OperationCapability {
         if !self.ethercat_all_op.get() {
             return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
         }
         OperationCapability::Allowed
+    }
+
+    fn enforce_ethercat_op_safety(&mut self) -> ActResult {
+        if self.ethercat_all_op.get() {
+            return Ok(());
+        }
+
+        if self.mode == AquapathV1Mode::Auto {
+            tracing::warn!("EtherCAT subdevice left OP while in Auto mode; switching to Standby");
+            return self.switch_to_standby();
+        }
+
+        if self.left.is_pump_requested() || self.right.is_pump_requested() {
+            tracing::warn!(
+                "EtherCAT subdevice left OP while manual pump requested; stopping pumps"
+            );
+            for reservoir in self.reservoirs_mut() {
+                reservoir.set_should_pump(false);
+            }
+        }
+
+        Ok(())
     }
 
     fn switch_to_standby(&mut self) -> ActResult {

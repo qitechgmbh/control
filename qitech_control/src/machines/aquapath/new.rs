@@ -112,16 +112,18 @@ impl AquapathV1 {
             .execute(Self::switch_to_standby)
             .build()?;
         ctx.command("state.set_auto")
-            .can_execute(Self::can_enter_auto)
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::switch_to_auto)
             .build()?;
         ctx.command("pump.start_left_pump")
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::cmd_start_pump::<Left>)
             .build()?;
         ctx.command("pump.stop_left_pump")
             .execute(Self::cmd_stop_pump::<Left>)
             .build()?;
         ctx.command("pump.start_right_pump")
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::cmd_start_pump::<Right>)
             .build()?;
         ctx.command("pump.stop_right_pump")

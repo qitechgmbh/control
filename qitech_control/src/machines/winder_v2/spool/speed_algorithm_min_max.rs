@@ -38,7 +38,7 @@ impl SpeedAlgorithmMinMax {
 }
 
 impl SpeedAlgorithmMinMax {
-    pub fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.speed_time_window = MovingTimeWindow::new(std::time::Duration::from_secs(5), 10);
         self.acceleration_controller.reset(AngularVelocity::ZERO);
     }

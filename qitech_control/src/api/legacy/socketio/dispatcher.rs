@@ -158,10 +158,10 @@ impl Listener for SocketIODispatcher {
 
     fn on_runtime_disconnected(&mut self) {
         self.state_legacy.ns_main.update(|ns| {
-            ns.set_ecat_lost(
-                "EtherCAT runtime stopped after fatal bus error — restarting backend automatically...",
-            )
+            ns.set_ecat_lost("EtherCAT connection lost. Restarting backend automatically.")
         });
-        let _ = self.runtime_lost_tx.send(true);
+        if self.runtime_lost_tx.send(true).is_err() {
+            tracing::warn!("Runtime loss receiver already dropped before disconnect notification");
+        }
     }
 }
