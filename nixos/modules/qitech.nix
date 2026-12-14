@@ -93,6 +93,9 @@ in
       # up the machines.
       after = [ "network.target" ];
 
+      # Keep retrying a failed bring-up; the default start limit would give up after 5 tries.
+      unitConfig.StartLimitIntervalSec = 0;
+
       serviceConfig = {
         Type = "simple";
         Slice = "rt.slice";
