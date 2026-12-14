@@ -147,7 +147,8 @@ export function SidebarLayout() {
     if (!machineExists) {
       const isEthercatRuntimeLost =
         ethercatState?.data.State.toLowerCase() === "lost" ||
-        lastEthercatDisconnectError?.cause === "runtime_stopped";
+        (lastEthercatDisconnectError?.cause === "runtime_stopped" &&
+          !lastEthercatDisconnectError.recoveredToOp);
       router.navigate({
         to: isEthercatRuntimeLost
           ? "/_sidebar/setup/ethercat"

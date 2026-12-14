@@ -491,4 +491,64 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
 
     updater.destroy();
   });
+
+  it("recovers a link_drop notice when operational recovery arrives in the same report window as a trailing frame loss", async () => {
+    toastErrorMock.mockReset();
+    vi.resetModules();
+
+    const { createMainNamespaceStore, mainMessageHandler } =
+      await import("@/client/mainNamespace");
+    const { ThrottledStoreUpdater } = await import("@/client/socketioStore");
+
+    const store = createMainNamespaceStore();
+    const updater = new ThrottledStoreUpdater(store);
+    const handler = mainMessageHandler(store, updater);
+    const ts = 1_700_000_000_000;
+
+    handler({
+      name: "EthercatStateEvent",
+      data: { State: "op" },
+      ts,
+    });
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 2,
+        last_consecutive: 2,
+        last_failed_at: ts + 100,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 1,
+        carrier_down: true,
+        all_subdevices_operational: false,
+      },
+      ts: ts + 100,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+
+    // Trailing failed cycle increments total in the same 100ms report window where carrier & OP recover
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 3,
+        last_consecutive: 1,
+        last_failed_at: ts + 200,
+        frame_losses_total: 1,
+        rescued_retries_total: 0,
+        link_drops_total: 1,
+        carrier_down: false,
+        all_subdevices_operational: true,
+      },
+      ts: ts + 200,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: true,
+    });
+
+    updater.destroy();
+  });
 });

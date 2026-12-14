@@ -412,4 +412,61 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("renders a dismissable warning banner for isolated frame_loss while bus stayed in OP", () => {
+    mainNamespaceStore.setState({
+      lastEthercatDisconnectError: {
+        cause: "frame_loss",
+        title: "EtherCAT Frame Losses",
+        message:
+          "EtherCAT frame losses detected while link stayed up (bus remained in OP).",
+        ts: 1_700_000_005_000,
+        recoveredToOp: true,
+      },
+    });
+
+    render(<EthercatDisturbanceBanner />);
+
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("EtherCAT Frame Losses")).toBeInTheDocument();
+    expect(screen.queryByText("Connection Restored")).not.toBeInTheDocument();
+    expect(screen.getByText("Dismiss")).toBeInTheDocument();
+  });
+
+  it("does not show 'Link restored' subline during an out-of-OP frame_loss fault", () => {
+    mainNamespaceStore.setState({
+      ethercatFramesLost: {
+        name: "EthercatFramesLostEvent",
+        data: {
+          total: 4,
+          last_consecutive: 4,
+          last_failed_at: 1_700_000_005_000,
+          frame_losses_total: 4,
+          rescued_retries_total: 0,
+          link_drops_total: 0,
+          carrier_down: false,
+          all_subdevices_operational: false,
+        },
+        ts: 1_700_000_005_000,
+      },
+      lastEthercatDisconnectError: {
+        cause: "frame_loss",
+        title: "EtherCAT Frame Losses",
+        message:
+          "EtherCAT frame losses detected while link stayed up. Active machines switched to Standby / Heat.",
+        ts: 1_700_000_005_000,
+        recoveredToOp: false,
+      },
+    });
+
+    render(<EthercatDisturbanceBanner />);
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Recovering EtherCAT terminals to OP; machine start stays locked.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Link restored\./)).not.toBeInTheDocument();
+  });
 });

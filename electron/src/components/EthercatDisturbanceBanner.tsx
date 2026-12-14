@@ -4,7 +4,10 @@ import { toast } from "sonner";
 import { Alert } from "@/components/Alert";
 import { Icon } from "@/components/Icon";
 import { TouchButton } from "@/components/touch/TouchButton";
-import { EthercatDisturbanceCause } from "@/client/ethercatDisconnectNotice";
+import {
+  EthercatDisturbanceCause,
+  FRAME_LOSS_IN_OP_MESSAGE,
+} from "@/client/ethercatDisconnectNotice";
 import { mainNamespaceStore, useMainNamespace } from "@/client/mainNamespace";
 import { useSocketioStore } from "@/client/socketioStore";
 import { restartBackend } from "@/helpers/troubleshoot_helpers";
@@ -196,18 +199,21 @@ export function EthercatDisturbanceBanner() {
   };
 
   if (phase === "recovered") {
-    const recoveredBody =
-      noticeCause === "runtime_stopped"
+    const isInOpFrameLoss =
+      noticeCause === "frame_loss" && message === FRAME_LOSS_IN_OP_MESSAGE;
+    const recoveredBody = isInOpFrameLoss
+      ? message
+      : noticeCause === "runtime_stopped"
         ? "Terminals ready again (OP) — machines restarted in Standby and can be started manually."
         : "Terminals ready again (OP) — machine can be started manually.";
 
     return (
       <div className="mx-6 mt-4 shrink-0">
         <Alert
-          variant="success"
+          variant={isInOpFrameLoss ? "warning" : "success"}
           role="status"
-          icon="lu:CircleCheck"
-          title="Connection Restored"
+          icon={isInOpFrameLoss ? "lu:TriangleAlert" : "lu:CircleCheck"}
+          title={isInOpFrameLoss ? title : "Connection Restored"}
           action={
             <TouchButton
               variant="outline"
@@ -234,7 +240,9 @@ export function EthercatDisturbanceBanner() {
           : "EtherCAT terminals found. Initializing bus to OP..."
         : carrierDown
           ? "Waiting for automatic reconnection (up to 30 s). Machine start is locked until all terminals return to OP."
-          : "Link restored. Recovering EtherCAT terminals to OP; machine start stays locked.";
+          : noticeCause === "frame_loss"
+            ? "Recovering EtherCAT terminals to OP; machine start stays locked."
+            : "Link restored. Recovering EtherCAT terminals to OP; machine start stays locked.";
 
   return (
     <div className="mx-6 mt-4 shrink-0">

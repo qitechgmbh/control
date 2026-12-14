@@ -52,7 +52,7 @@ const LINK_DROP_TITLE = "EtherCAT Link Drop (Cable / Connector)";
 const LINK_DROP_MESSAGE =
   "Physical Ethernet link dropped. Check connectors and cabling. Active machines switched to Standby / Heat.";
 const FRAME_LOSS_TITLE = "EtherCAT Frame Losses";
-const FRAME_LOSS_IN_OP_MESSAGE =
+export const FRAME_LOSS_IN_OP_MESSAGE =
   "EtherCAT frame losses detected while link stayed up (bus remained in OP).";
 const FRAME_LOSS_OUT_OF_OP_MESSAGE =
   "EtherCAT frame losses detected while link stayed up. Active machines switched to Standby / Heat.";
@@ -179,7 +179,14 @@ export function resolveEthercatDisconnectNotice(
           current.cause === "link_drop" &&
           !current.recoveredToOp
         ) {
-          return { next: current };
+          return {
+            next: isOperationalNow
+              ? {
+                  ...current,
+                  recoveredToOp: true,
+                }
+              : current,
+          };
         }
         return {
           next: {
