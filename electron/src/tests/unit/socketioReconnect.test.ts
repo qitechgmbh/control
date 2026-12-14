@@ -150,7 +150,9 @@ describe("socketioStore multi-restart cleanup and reconnection", () => {
     );
     expect(machineSocket1.connected).toBe(false);
 
-    expect(() => mainSocket.simulateServerDrop("transport close")).not.toThrow();
+    expect(() =>
+      mainSocket.simulateServerDrop("transport close"),
+    ).not.toThrow();
     expect(useSocketioStore.getState().backendConnected).toBe(false);
 
     // Backend #2 comes up and re-adds machine: removed socket1 must NEVER reconnect
@@ -191,5 +193,75 @@ describe("socketioStore multi-restart cleanup and reconnection", () => {
     mainSocket.simulateServerDrop("io server disconnect");
     expect(mainSocket.connectCalls).toBe(connectsBeforeServerKick + 1);
     expect(useSocketioStore.getState().backendConnected).toBe(true);
+  });
+
+  it("preserves lastConnectedMachines, lastEthercatDisconnectError, and isIntentionalPreop across /main disconnect and reconnect", async () => {
+    vi.resetModules();
+
+    const { mainNamespaceStore, mainMessageHandler } =
+      await import("@/client/mainNamespace");
+    const { useSocketioStore } = await import("@/client/socketioStore");
+
+    useSocketioStore.getState().initNamespace(
+      { type: "main" },
+      () => mainNamespaceStore,
+      (store, updater) => mainMessageHandler(store, updater),
+    );
+
+    const mainSocket = createdSockets.find((s) => s.url.endsWith("/main"))!;
+    expect(mainSocket).toBeDefined();
+
+    const winder = { machine_identification_unique: WINDER_IDENT, error: null };
+    mainSocket.emitLocal("event", {
+      name: "MachinesEvent",
+      data: { machines: [winder] },
+      ts: 1_700_000_100_000,
+    });
+    mainSocket.emitLocal("event", {
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 1,
+        last_consecutive: 1,
+        last_failed_at: 1_700_000_101_000,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 1,
+        carrier_down: true,
+        all_subdevices_operational: false,
+      },
+      ts: 1_700_000_101_000,
+    });
+    mainNamespaceStore.setState({ isIntentionalPreop: true });
+
+    mainSocket.simulateServerDrop("transport close");
+    expect(mainNamespaceStore.getState().lastConnectedMachines).toEqual([
+      winder,
+    ]);
+    expect(
+      mainNamespaceStore.getState().lastEthercatDisconnectError,
+    ).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+    expect(mainNamespaceStore.getState().isIntentionalPreop).toBe(true);
+
+    mainSocket.connect();
+    expect(mainNamespaceStore.getState().lastConnectedMachines).toEqual([
+      winder,
+    ]);
+    expect(
+      mainNamespaceStore.getState().lastEthercatDisconnectError,
+    ).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+    expect(mainNamespaceStore.getState().isIntentionalPreop).toBe(true);
+
+    mainSocket.emitLocal("event", {
+      name: "EthercatStateEvent",
+      data: { State: "op" },
+      ts: 1_700_000_120_000,
+    });
+    expect(mainNamespaceStore.getState().isIntentionalPreop).toBe(false);
   });
 });

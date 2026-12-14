@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const restartBackendMock = vi.hoisted(() =>
@@ -30,6 +30,7 @@ import {
   EthercatDisconnectOverlay,
   EthercatDisturbanceBanner,
   shouldLockMachinePageForEthercatDisconnect,
+  useEthercatDisturbanceState,
 } from "@/components/EthercatDisturbanceBanner";
 import { mainNamespaceStore } from "@/client/mainNamespace";
 import { useSocketioStore } from "@/client/socketioStore";
@@ -159,7 +160,41 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders prominent Disconnected alert banner and lock overlay on carrier drop", () => {
+  it("does not flash red banner or lock controls on healthy OP startup before first frames-lost report", () => {
+    mainNamespaceStore.setState({
+      ethercatState: {
+        name: "EthercatStateEvent",
+        data: { State: "Op" },
+        ts: 1_700_000_000_000,
+      },
+      ethercatFramesLost: null,
+      lastEthercatDisconnectError: null,
+    });
+
+    function LockProbe() {
+      const { isIntentionalPreop, hasOutOfOp, phase } =
+        useEthercatDisturbanceState();
+      const locked = shouldLockMachinePageForEthercatDisconnect(
+        "/_sidebar/machines/winder2/12345/control",
+        isIntentionalPreop,
+        hasOutOfOp,
+      );
+      return <div data-testid="lock-probe">{`${phase}:${String(locked)}`}</div>;
+    }
+
+    const { container } = render(
+      <>
+        <EthercatDisturbanceBanner />
+        <LockProbe />
+      </>,
+    );
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByTestId("lock-probe")).toHaveTextContent("healthy:false");
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("renders native alert banner and dialog-style lock overlay on carrier drop", () => {
     mainNamespaceStore.setState({
       ethercatFramesLost: {
         name: "EthercatFramesLostEvent",
@@ -185,7 +220,7 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     );
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
     expect(
       screen.getByText("EtherCAT Link Drop (Cable / Connector)"),
     ).toBeInTheDocument();
@@ -193,12 +228,12 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
       screen.getByTestId("ethercat-disconnect-overlay"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Machine Disconnected — Controls Locked"),
+      screen.getByText("EtherCAT Connection Interrupted"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Troubleshoot & Logs")).toBeInTheDocument();
+    expect(screen.getByText("Troubleshoot")).toBeInTheDocument();
   });
 
-  it("renders green Ready (OP) status banner with Dismiss after recovery", () => {
+  it("renders green Connection Restored status banner with Dismiss after recovery", () => {
     mainNamespaceStore.setState({
       lastEthercatDisconnectError: {
         cause: "link_drop",
@@ -212,7 +247,94 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     render(<EthercatDisturbanceBanner />);
 
     expect(screen.getByRole("status")).toBeInTheDocument();
-    expect(screen.getByText("Ready (OP)")).toBeInTheDocument();
+    expect(screen.getByText("Connection Restored")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Terminals ready again (OP) — machine can be started manually.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("EtherCAT Link Drop (Cable / Connector)"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Dismiss")).toBeInTheDocument();
+  });
+
+  it("renders calm restarting phase copy and >30s Connection Restored Standby copy", () => {
+    useSocketioStore.setState({ backendConnected: false });
+    mainNamespaceStore.setState({
+      ethercatState: {
+        name: "EthercatStateEvent",
+        data: { State: "lost" },
+        ts: 1_700_000_035_000,
+      },
+      ethercatFramesLost: null,
+      lastEthercatDisconnectError: {
+        cause: "runtime_stopped",
+        title: "EtherCAT Link Lost",
+        message:
+          "Link dropped (> 30 s or power-cycle). Restarting EtherCAT session; machines reset to Standby.",
+        ts: 1_700_000_035_000,
+        recoveredToOp: false,
+      },
+    });
+
+    const { rerender } = render(
+      <>
+        <EthercatDisturbanceBanner />
+        <EthercatDisconnectOverlay />
+      </>,
+    );
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Restarting EtherCAT session. Machines reset to Standby.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Reconnecting EtherCAT")).toBeInTheDocument();
+
+    act(() => {
+      useSocketioStore.setState({ backendConnected: true });
+      mainNamespaceStore.setState({
+        ethercatState: {
+          name: "EthercatStateEvent",
+          data: { State: "Op" },
+          ts: 1_700_000_050_000,
+        },
+        ethercatFramesLost: {
+          name: "EthercatFramesLostEvent",
+          data: {
+            total: 0,
+            last_consecutive: 0,
+            last_failed_at: null,
+            frame_losses_total: 0,
+            rescued_retries_total: 0,
+            link_drops_total: 0,
+            carrier_down: false,
+            all_subdevices_operational: true,
+          },
+          ts: 1_700_000_050_000,
+        },
+        lastEthercatDisconnectError: {
+          cause: "runtime_stopped",
+          title: "EtherCAT Link Lost",
+          message:
+            "Link dropped (> 30 s or power-cycle). Restarting EtherCAT session; machines reset to Standby.",
+          ts: 1_700_000_035_000,
+          recoveredToOp: true,
+        },
+      });
+    });
+
+    rerender(<EthercatDisturbanceBanner />);
+
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("Connection Restored")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Terminals ready again (OP) — machines restarted in Standby and can be started manually.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText("Dismiss")).toBeInTheDocument();
   });
 
@@ -245,7 +367,7 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("keeps red Disconnected banner when backend restarts while terminals remain unplugged", () => {
+  it("keeps red alert banner when backend restarts while terminals remain unplugged", () => {
     mainNamespaceStore.setState({
       ethercatState: null,
       ethercatFramesLost: {
@@ -270,7 +392,8 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
       lastEthercatDisconnectError: {
         cause: "link_drop",
         title: "EtherCAT Link Drop (Cable / Connector)",
-        message: "Physical Ethernet link dropped on the EtherCAT port.",
+        message:
+          "Physical Ethernet link dropped. Check connectors and cabling.",
         ts: 1_700_000_005_000,
         recoveredToOp: false,
       },
@@ -279,11 +402,13 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     render(<EthercatDisturbanceBanner />);
 
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByText("Disconnected")).toBeInTheDocument();
-    expect(screen.queryByText("Ready (OP)")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("EtherCAT Link Drop (Cable / Connector)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Connection Restored")).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        "Searching for EtherCAT terminals — check RJ45 cable and machine power.",
+        "Searching for EtherCAT terminals. Check cable and machine power.",
       ),
     ).toBeInTheDocument();
   });

@@ -1,15 +1,27 @@
 import React, { useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { Alert } from "@/components/Alert";
 import { Icon } from "@/components/Icon";
 import { TouchButton } from "@/components/touch/TouchButton";
+import { EthercatDisturbanceCause } from "@/client/ethercatDisconnectNotice";
 import { mainNamespaceStore, useMainNamespace } from "@/client/mainNamespace";
 import { useSocketioStore } from "@/client/socketioStore";
 import { restartBackend } from "@/helpers/troubleshoot_helpers";
 
 const READ_ONLY_MACHINE_TABS = new Set(["manual", "graphs", "graph"]);
 
+export type EthercatDisturbancePhase =
+  | "healthy"
+  | "bridging"
+  | "restarting"
+  | "searching"
+  | "recovered";
+
 export interface EthercatDisturbanceState {
+  phase: EthercatDisturbancePhase;
+  noticeCause: EthercatDisturbanceCause | null;
+  stateLower: string | undefined;
   isIntentionalPreop: boolean;
   carrierDown: boolean;
   allSubdevicesOperational: boolean;
@@ -56,6 +68,7 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
 
   const stateLower = ethercatState?.data.State.toLowerCase();
   const busIsOp = stateLower === "op";
+  const hasFramesLostReport = ethercatFramesLost !== null;
   const isDiscovering = ethercatInterfaceDiscovery?.data.Discovering === true;
   const allSubdevicesOperational =
     busIsOp && (ethercatFramesLost?.data.all_subdevices_operational ?? false);
@@ -65,10 +78,12 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
     (!backendConnected &&
       (lastConnectedMachines.length > 0 ||
         lastEthercatDisconnectError !== null));
+  const hasConfirmedSubdeviceFault =
+    busIsOp && hasFramesLostReport && !allSubdevicesOperational;
   const hasOutOfOp =
     carrierDown ||
     runtimeLost ||
-    (busIsOp && !allSubdevicesOperational) ||
+    hasConfirmedSubdeviceFault ||
     (lastEthercatDisconnectError !== null && !allSubdevicesOperational);
   const isRecoveredToOp =
     busIsOp &&
@@ -76,6 +91,19 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
     !carrierDown &&
     !runtimeLost &&
     Boolean(lastEthercatDisconnectError?.recoveredToOp);
+  const phase: EthercatDisturbancePhase = isIntentionalPreop
+    ? "healthy"
+    : isRecoveredToOp
+      ? "recovered"
+      : !hasOutOfOp
+        ? "healthy"
+        : runtimeLost
+          ? "restarting"
+          : !busIsOp ||
+              isDiscovering ||
+              lastEthercatDisconnectError?.cause === "runtime_stopped"
+            ? "searching"
+            : "bridging";
   const isDisconnectedCause =
     carrierDown ||
     runtimeLost ||
@@ -94,10 +122,13 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
   const message =
     lastEthercatDisconnectError?.message ??
     (carrierDown
-      ? "Physical Ethernet link dropped on the EtherCAT port. Check RJ45 connectors and cabling."
-      : "One or more EtherCAT terminals left OP. Active machines switched to safe Standby / Heat mode.");
+      ? "Physical Ethernet link dropped. Check connectors and cabling."
+      : "One or more EtherCAT terminals left OP. Active machines switched to Standby / Heat.");
 
   return {
+    phase,
+    noticeCause: lastEthercatDisconnectError?.cause ?? null,
+    stateLower,
     isIntentionalPreop,
     carrierDown,
     allSubdevicesOperational,
@@ -150,9 +181,11 @@ export function EthercatDisturbanceBanner() {
   }
 
   const {
-    isRecoveredToOp,
+    phase,
+    noticeCause,
+    stateLower,
+    carrierDown,
     isDiscovering,
-    isDisconnectedCause,
     title,
     message,
     lastDisconnectTs,
@@ -162,142 +195,135 @@ export function EthercatDisturbanceBanner() {
     mainNamespaceStore.setState({ lastEthercatDisconnectError: null });
   };
 
-  const statusBadge = isRecoveredToOp
-    ? "Ready (OP)"
-    : isDisconnectedCause
-      ? "Disconnected"
-      : "Out of OP";
+  if (phase === "recovered") {
+    const recoveredBody =
+      noticeCause === "runtime_stopped"
+        ? "Terminals ready again (OP) — machines restarted in Standby and can be started manually."
+        : "Terminals ready again (OP) — machine can be started manually.";
 
-  return (
-    <div
-      role={isRecoveredToOp ? "status" : "alert"}
-      className={`mx-6 my-3 shrink-0 rounded-xl border-2 px-5 py-3.5 shadow-md ${
-        isRecoveredToOp
-          ? "border-emerald-500 bg-emerald-50 text-emerald-950"
-          : "border-red-500 bg-red-100 text-red-950"
-      }`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 flex-1 items-start gap-3.5">
-          <div
-            className={`mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg text-white ${
-              isRecoveredToOp ? "bg-emerald-600" : "bg-red-600"
-            }`}
-          >
-            <Icon
-              name={
-                isRecoveredToOp
-                  ? "lu:CircleCheck"
-                  : isDisconnectedCause
-                    ? "lu:Unplug"
-                    : "lu:TriangleAlert"
-              }
-              className="size-5"
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-bold tracking-wide text-white uppercase ${
-                  isRecoveredToOp ? "bg-emerald-600" : "bg-red-600"
-                }`}
-              >
-                {statusBadge}
-              </span>
-              <span className="text-base font-bold">{title}</span>
-              {lastDisconnectTs !== null && (
-                <span className="font-mono text-xs opacity-75">
-                  {new Date(lastDisconnectTs).toLocaleString()}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-sm leading-snug opacity-95">{message}</p>
-            <p className="mt-1 text-xs font-semibold">
-              {isRecoveredToOp
-                ? "Terminals ready again (OP) — machine can be started manually."
-                : isDiscovering
-                  ? "Searching for EtherCAT terminals — check RJ45 cable and machine power."
-                  : "Machine controls are locked until all EtherCAT terminals return to OP."}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {!isRecoveredToOp && (
-            <TouchButton
-              variant="outline"
-              icon="lu:RefreshCw"
-              isLoading={isReconnecting}
-              disabled={isReconnecting}
-              onClick={handleReconnect}
-              className="border-red-500 bg-white px-4 py-3 text-sm font-semibold text-red-950 hover:bg-red-50"
-            >
-              Reconnect
-            </TouchButton>
-          )}
-          {isRecoveredToOp && (
+    return (
+      <div className="mx-6 mt-4 shrink-0">
+        <Alert
+          variant="success"
+          role="status"
+          icon="lu:CircleCheck"
+          title="Connection Restored"
+          action={
             <TouchButton
               variant="outline"
               icon="lu:X"
               onClick={handleDismiss}
-              className="border-emerald-500 bg-white px-4 py-3 text-sm font-semibold text-emerald-950 hover:bg-emerald-100"
+              className="bg-white px-4 py-3 text-sm"
             >
               Dismiss
             </TouchButton>
-          )}
-        </div>
+          }
+        >
+          {recoveredBody}
+        </Alert>
       </div>
+    );
+  }
+
+  const activeSubline =
+    phase === "restarting"
+      ? "Restarting EtherCAT session. Machines reset to Standby."
+      : phase === "searching"
+        ? isDiscovering || stateLower === undefined
+          ? "Searching for EtherCAT terminals. Check cable and machine power."
+          : "EtherCAT terminals found. Initializing bus to OP..."
+        : carrierDown
+          ? "Waiting for automatic reconnection (up to 30 s). Machine start is locked until all terminals return to OP."
+          : "Link restored. Recovering EtherCAT terminals to OP; machine start stays locked.";
+
+  return (
+    <div className="mx-6 mt-4 shrink-0">
+      <Alert
+        variant="error"
+        role="alert"
+        icon="lu:TriangleAlert"
+        title={title}
+        titleMeta={
+          lastDisconnectTs !== null ? (
+            <span className="text-muted-foreground font-mono text-xs font-normal">
+              {new Date(lastDisconnectTs).toLocaleTimeString()}
+            </span>
+          ) : undefined
+        }
+        action={
+          <TouchButton
+            variant="outline"
+            icon="lu:RefreshCw"
+            isLoading={isReconnecting}
+            disabled={isReconnecting}
+            onClick={handleReconnect}
+            className="bg-white px-4 py-3 text-sm"
+          >
+            Reconnect
+          </TouchButton>
+        }
+      >
+        <div className="space-y-0.5">
+          <p>{message}</p>
+          <p className="text-muted-foreground text-xs">{activeSubline}</p>
+        </div>
+      </Alert>
     </div>
   );
 }
 
 export function EthercatDisconnectOverlay() {
-  const { isDisconnectedCause } = useEthercatDisturbanceState();
+  const { isDisconnectedCause, phase } = useEthercatDisturbanceState();
   const { isReconnecting, handleReconnect } = useEthercatReconnectAction();
   const router = useRouter();
 
-  const heading = isDisconnectedCause
-    ? "Machine Disconnected — Controls Locked"
-    : "EtherCAT Terminal Out of OP — Controls Locked";
+  const isRestartingOrWaiting = phase === "restarting" || phase === "searching";
+  const heading = isRestartingOrWaiting
+    ? "Reconnecting EtherCAT"
+    : isDisconnectedCause
+      ? "EtherCAT Connection Interrupted"
+      : "EtherCAT Terminal Out of OP";
+
+  const description = isRestartingOrWaiting
+    ? "Session restarted and machines reset to Standby. Check cable and machine power — reconnecting automatically, or press Reconnect."
+    : "Machine controls are paused until all EtherCAT terminals return to OP. Check the cable for automatic recovery (up to 30 s), or press Reconnect.";
 
   return (
     <div
       data-testid="ethercat-disconnect-overlay"
-      className="absolute inset-0 z-30 flex items-center justify-center bg-white/55 p-6 backdrop-blur-[2px]"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-white/65 p-6"
     >
-      <div className="w-full max-w-lg rounded-2xl border-2 border-red-400 bg-white/95 p-6 text-center shadow-xl">
-        <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-red-100 text-red-600">
+      <div className="w-full max-w-md rounded-lg border border-neutral-200 bg-white p-6 shadow-lg">
+        <div className="flex items-center gap-2 text-lg leading-none font-semibold text-neutral-900">
           <Icon
-            name={isDisconnectedCause ? "lu:Unplug" : "lu:Lock"}
-            className="size-7"
+            name={isDisconnectedCause ? "lu:Unplug" : "lu:TriangleAlert"}
+            className="size-5! shrink-0 text-red-600"
           />
+          <h2>{heading}</h2>
         </div>
-        <h2 className="mt-4 text-lg font-bold text-neutral-900">{heading}</h2>
-        <p className="mt-2 text-sm text-neutral-600">
-          Controls are temporarily disabled while the EtherCAT connection is
-          interrupted so commands cannot fail. Reseat the cable for automatic
-          recovery (up to 30&nbsp;s) or trigger a manual reconnect below.
+        <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
+          {description}
         </p>
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-          <TouchButton
-            variant="destructive"
-            icon="lu:RefreshCw"
-            isLoading={isReconnecting}
-            disabled={isReconnecting}
-            onClick={handleReconnect}
-            className="px-5 py-3 text-sm font-semibold"
-          >
-            Reconnect
-          </TouchButton>
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <TouchButton
             variant="outline"
             icon="lu:MessageSquareWarning"
             onClick={() =>
               router.navigate({ to: "/_sidebar/setup/troubleshoot" })
             }
-            className="bg-white px-5 py-3 text-sm font-semibold"
+            className="px-4 py-3 text-sm"
           >
-            Troubleshoot &amp; Logs
+            Troubleshoot
+          </TouchButton>
+          <TouchButton
+            variant="default"
+            icon="lu:RefreshCw"
+            isLoading={isReconnecting}
+            disabled={isReconnecting}
+            onClick={handleReconnect}
+            className="px-4 py-3 text-sm"
+          >
+            Reconnect
           </TouchButton>
         </div>
       </div>

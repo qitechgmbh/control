@@ -48,6 +48,15 @@ export interface ResolveEthercatNoticeResult {
   };
 }
 
+const LINK_DROP_TITLE = "EtherCAT Link Drop (Cable / Connector)";
+const LINK_DROP_MESSAGE =
+  "Physical Ethernet link dropped. Check connectors and cabling. Active machines switched to Standby / Heat.";
+const FRAME_LOSS_TITLE = "EtherCAT Frame Losses";
+const FRAME_LOSS_IN_OP_MESSAGE =
+  "EtherCAT frame losses detected while link stayed up (bus remained in OP).";
+const FRAME_LOSS_OUT_OF_OP_MESSAGE =
+  "EtherCAT frame losses detected while link stayed up. Active machines switched to Standby / Heat.";
+
 export function resolveEthercatDisconnectNotice(
   current: EthercatDisconnectError | null,
   event: EthercatDisconnectNoticeEvent,
@@ -59,11 +68,12 @@ export function resolveEthercatDisconnectNotice(
     case "devices_error": {
       const isLinkDrop = current?.cause === "link_drop";
       const title = isLinkDrop
-        ? "EtherCAT Link Lost — Runtime Stopped"
-        : "EtherCAT Runtime Stopped";
+        ? "EtherCAT Link Lost"
+        : "EtherCAT Connection Lost";
       const message = isLinkDrop
-        ? `Physical Ethernet link dropped (> 30 s). ${event.message}`
+        ? "Link dropped (> 30 s or power-cycle). Restarting EtherCAT session; machines reset to Standby."
         : event.message;
+      const shouldToast = current === null || current.recoveredToOp;
       return {
         next: {
           cause: "runtime_stopped",
@@ -72,21 +82,16 @@ export function resolveEthercatDisconnectNotice(
           ts: event.ts,
           recoveredToOp: false,
         },
-        toast: { title, description: message },
+        toast: shouldToast ? { title, description: message } : undefined,
       };
     }
 
     case "devices_done":
-      return {
-        next: current?.cause === "runtime_stopped" ? null : current,
-      };
+      return { next: current };
 
     case "state": {
       const isOp = event.state.toLowerCase() === "op";
       if (isOp) {
-        if (current?.cause === "runtime_stopped") {
-          return { next: null };
-        }
         if (
           current &&
           !current.recoveredToOp &&
@@ -114,17 +119,26 @@ export function resolveEthercatDisconnectNotice(
     }
 
     case "frames_lost": {
-      if (current?.cause === "runtime_stopped") {
+      const { prev, next: payload, ts, busIsOp } = event;
+      const isOperationalNow =
+        busIsOp && !payload.carrier_down && payload.all_subdevices_operational;
+
+      if (current?.cause === "runtime_stopped" && !current.recoveredToOp) {
+        if (isOperationalNow) {
+          return {
+            next: {
+              ...current,
+              recoveredToOp: true,
+            },
+          };
+        }
         return { next: current };
       }
 
-      const { prev, next: payload, ts, busIsOp } = event;
       const prevLinkDrops = prev?.link_drops_total ?? 0;
       const prevTotal = prev?.total ?? 0;
       const prevCarrierDown = prev?.carrier_down ?? false;
       const prevAllOp = prev?.all_subdevices_operational ?? false;
-      const isOperationalNow =
-        busIsOp && !payload.carrier_down && payload.all_subdevices_operational;
 
       const linkDropTriggered =
         (payload.carrier_down && !prevCarrierDown) ||
@@ -137,9 +151,6 @@ export function resolveEthercatDisconnectNotice(
           (busIsOp && !payload.all_subdevices_operational && prevAllOp));
 
       if (linkDropTriggered) {
-        const title = "EtherCAT Link Drop (Cable / Connector)";
-        const message =
-          "Physical Ethernet link dropped on the EtherCAT port. Check RJ45 connectors and cabling. Active machines switched to safe Standby / Heat mode.";
         const shouldToast =
           current === null ||
           current.cause !== "link_drop" ||
@@ -147,20 +158,21 @@ export function resolveEthercatDisconnectNotice(
         return {
           next: {
             cause: "link_drop",
-            title,
-            message,
+            title: LINK_DROP_TITLE,
+            message: LINK_DROP_MESSAGE,
             ts,
             recoveredToOp: isOperationalNow,
           },
-          toast: shouldToast ? { title, description: message } : undefined,
+          toast: shouldToast
+            ? { title: LINK_DROP_TITLE, description: LINK_DROP_MESSAGE }
+            : undefined,
         };
       }
 
       if (frameLossTriggered) {
-        const title = "EtherCAT Frame Losses";
         const message = isOperationalNow
-          ? "EtherCAT frame losses occurred while Ethernet link remained up (bus stayed in OP)."
-          : "EtherCAT frame losses occurred while Ethernet link remained up. Active machines switched to safe Standby / Heat mode.";
+          ? FRAME_LOSS_IN_OP_MESSAGE
+          : FRAME_LOSS_OUT_OF_OP_MESSAGE;
         const shouldToast = current === null || current.recoveredToOp;
         if (
           current &&
@@ -172,12 +184,14 @@ export function resolveEthercatDisconnectNotice(
         return {
           next: {
             cause: "frame_loss",
-            title,
+            title: FRAME_LOSS_TITLE,
             message,
             ts,
             recoveredToOp: isOperationalNow,
           },
-          toast: shouldToast ? { title, description: message } : undefined,
+          toast: shouldToast
+            ? { title: FRAME_LOSS_TITLE, description: message }
+            : undefined,
         };
       }
 
@@ -196,7 +210,7 @@ export function resolveEthercatDisconnectNotice(
             ...current,
             message:
               current.cause === "frame_loss"
-                ? "EtherCAT frame losses occurred while Ethernet link remained up. Active machines switched to safe Standby / Heat mode."
+                ? FRAME_LOSS_OUT_OF_OP_MESSAGE
                 : current.message,
             recoveredToOp: false,
           },

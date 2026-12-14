@@ -89,9 +89,9 @@ export function Topbar({ items, pathname }: TopbarProps) {
         <EthercatDisturbanceBanner />
         <div className="relative min-h-0 flex-1">
           <div
-            className={`h-full overflow-y-auto transition-[filter,opacity] duration-150 ${
+            className={`h-full overflow-y-auto transition-opacity duration-150 ${
               isContentLocked
-                ? "pointer-events-none opacity-70 blur-[2px] select-none"
+                ? "pointer-events-none opacity-45 select-none"
                 : ""
             }`}
             aria-hidden={isContentLocked || undefined}

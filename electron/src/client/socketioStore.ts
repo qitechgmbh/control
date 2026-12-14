@@ -91,15 +91,13 @@ export class ThrottledStoreUpdater<S> {
   }
 
   /**
-   * Cleanup resources
+   * Cleanup resources without flushing stale buffered state onto a reset/removed store.
    */
   destroy(): void {
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
-    // Final sync before destroy
-    this.syncToStore();
   }
 }
 

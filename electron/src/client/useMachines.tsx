@@ -114,18 +114,21 @@ export function useErroredMachines(): UseErroredMachine[] {
     return [];
   }
 
-  return machines.data.machines
-    .filter((machine) => machine.error !== null)
-    .map((machine) => {
-      const machinePreset = getMachineProperties(
-        machine.machine_identification_unique.machine_identification,
-      );
-      return {
+  return machines.data.machines.flatMap((machine) => {
+    if (machine.error === null) {
+      return [];
+    }
+    const machinePreset = getMachineProperties(
+      machine.machine_identification_unique.machine_identification,
+    );
+    return [
+      {
         machine_identification_unique: machine.machine_identification_unique,
         name:
           machinePreset?.name ??
           `Machine #${machine.machine_identification_unique.serial}`,
-        error: machine.error!,
-      };
-    });
+        error: machine.error,
+      },
+    ];
+  });
 }

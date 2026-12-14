@@ -32,8 +32,8 @@ export type CollectDiagnosticBundleOptions = {
   now?: Date;
   environmentInfo?: DiagnosticEnvironmentInfo;
   runCommand?: CommandRunner;
-  readFile?: (filePath: string) => string | null;
-  listDir?: (dirPath: string) => string[];
+  readFile?: (filePath: string) => string | null | Promise<string | null>;
+  listDir?: (dirPath: string) => string[] | Promise<string[]>;
   platform?: NodeJS.Platform;
 };
 
@@ -177,7 +177,7 @@ export function findMountedUsbDirectory(
   const statSync = deps.statSync ?? ((t) => fs.statSync(t));
   const accessSync = deps.accessSync ?? ((t, m) => fs.accessSync(t, m));
   const readProcMounts =
-    deps.readProcMounts ?? (() => defaultReadFile("/proc/mounts"));
+    deps.readProcMounts ?? (() => defaultReadFileSync("/proc/mounts"));
   const activeMounts = parseProcMountPoints(readProcMounts());
   if (activeMounts.size === 0) {
     return null;
@@ -292,7 +292,7 @@ export const defaultCommandRunner: CommandRunner = (
   });
 };
 
-function defaultReadFile(filePath: string): string | null {
+function defaultReadFileSync(filePath: string): string | null {
   try {
     return fs.readFileSync(filePath, "utf8").trim();
   } catch {
@@ -300,9 +300,17 @@ function defaultReadFile(filePath: string): string | null {
   }
 }
 
-function defaultListDir(dirPath: string): string[] {
+async function defaultReadFile(filePath: string): Promise<string | null> {
   try {
-    return fs.readdirSync(dirPath).sort();
+    return (await fs.promises.readFile(filePath, "utf8")).trim();
+  } catch {
+    return null;
+  }
+}
+
+async function defaultListDir(dirPath: string): Promise<string[]> {
+  try {
+    return (await fs.promises.readdir(dirPath)).sort();
   } catch {
     return [];
   }
@@ -357,11 +365,13 @@ async function runJournalctlWithFallback(
   return parts.join("\n");
 }
 
-function collectSysClassNetStats(
-  listDir: (dirPath: string) => string[],
-  readFile: (filePath: string) => string | null,
-): string {
-  const ifaces = listDir("/sys/class/net").filter((name) => name !== "lo");
+async function collectSysClassNetStats(
+  listDir: (dirPath: string) => string[] | Promise<string[]>,
+  readFile: (filePath: string) => string | null | Promise<string | null>,
+): Promise<string> {
+  const ifaces = (await listDir("/sys/class/net")).filter(
+    (name) => name !== "lo",
+  );
   if (ifaces.length === 0) {
     return "(no non-loopback interfaces found under /sys/class/net)";
   }
@@ -383,19 +393,26 @@ function collectSysClassNetStats(
   const blocks: string[] = [];
   for (const iface of ifaces) {
     const base = `/sys/class/net/${iface}`;
-    const operstate = readFile(`${base}/operstate`) ?? "n/a";
-    const carrier = readFile(`${base}/carrier`) ?? "n/a";
-    const carrierChanges = readFile(`${base}/carrier_changes`) ?? "n/a";
-    const speed = readFile(`${base}/speed`) ?? "n/a";
-    const duplex = readFile(`${base}/duplex`) ?? "n/a";
-    const mtu = readFile(`${base}/mtu`) ?? "n/a";
+    const [operstate, carrier, carrierChanges, speed, duplex, mtu] =
+      await Promise.all([
+        readFile(`${base}/operstate`),
+        readFile(`${base}/carrier`),
+        readFile(`${base}/carrier_changes`),
+        readFile(`${base}/speed`),
+        readFile(`${base}/duplex`),
+        readFile(`${base}/mtu`),
+      ]);
 
-    const counters = statKeys
-      .map((key) => `${key}=${readFile(`${base}/statistics/${key}`) ?? "n/a"}`)
-      .join(" ");
+    const counterValues = await Promise.all(
+      statKeys.map(
+        async (key) =>
+          `${key}=${(await readFile(`${base}/statistics/${key}`)) ?? "n/a"}`,
+      ),
+    );
+    const counters = counterValues.join(" ");
 
     blocks.push(
-      `${iface}: operstate=${operstate} carrier=${carrier} carrier_changes=${carrierChanges} speed=${speed} duplex=${duplex} mtu=${mtu}\n  ${counters}`,
+      `${iface}: operstate=${operstate ?? "n/a"} carrier=${carrier ?? "n/a"} carrier_changes=${carrierChanges ?? "n/a"} speed=${speed ?? "n/a"} duplex=${duplex ?? "n/a"} mtu=${mtu ?? "n/a"}\n  ${counters}`,
     );
   }
   return blocks.join("\n");
@@ -455,14 +472,22 @@ export async function collectDiagnosticBundle(
       runOrDescribe(runCommand, "lspci", ["-nnk"]),
     ]);
 
-  const nixosVersion =
-    readFile("/run/current-system/nixos-version") ?? "(not available)";
-  const osRelease = readFile("/etc/os-release") ?? "(not available)";
-  const procCmdline = readFile("/proc/cmdline") ?? "(not available)";
-  const cpusetLines = CPUSET_PATHS.map(
-    (cpusetPath) =>
-      `${cpusetPath}: ${readFile(cpusetPath) ?? "(not available)"}`,
-  ).join("\n");
+  const [nixosVersionRaw, osReleaseRaw, procCmdlineRaw, cpusetEntries] =
+    await Promise.all([
+      readFile("/run/current-system/nixos-version"),
+      readFile("/etc/os-release"),
+      readFile("/proc/cmdline"),
+      Promise.all(
+        CPUSET_PATHS.map(
+          async (cpusetPath) =>
+            `${cpusetPath}: ${(await readFile(cpusetPath)) ?? "(not available)"}`,
+        ),
+      ),
+    ]);
+  const nixosVersion = nixosVersionRaw ?? "(not available)";
+  const osRelease = osReleaseRaw ?? "(not available)";
+  const procCmdline = procCmdlineRaw ?? "(not available)";
+  const cpusetLines = cpusetEntries.join("\n");
   const bootList = await runJournalctlWithFallback(
     runCommand,
     ["--list-boots", "-n", BOOT_LIST_MAX_ENTRIES, "--no-pager"],
@@ -501,12 +526,15 @@ export async function collectDiagnosticBundle(
     "-s",
     "link",
   ]);
-  const sysNetStats = collectSysClassNetStats(listDir, readFile);
-  const procInterrupts = readFile("/proc/interrupts") ?? "(not available)";
+  const [sysNetStats, procInterruptsRaw, sysClassNetEntries] =
+    await Promise.all([
+      collectSysClassNetStats(listDir, readFile),
+      readFile("/proc/interrupts"),
+      listDir("/sys/class/net"),
+    ]);
+  const procInterrupts = procInterruptsRaw ?? "(not available)";
 
-  const nonLoopbackIfaces = listDir("/sys/class/net").filter(
-    (name) => name !== "lo",
-  );
+  const nonLoopbackIfaces = sysClassNetEntries.filter((name) => name !== "lo");
   const ethtoolBlocks: string[] = [];
   for (const iface of nonLoopbackIfaces) {
     const [drv, link, eee, stats] = await Promise.all([

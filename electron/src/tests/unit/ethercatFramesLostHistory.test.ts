@@ -306,15 +306,111 @@ describe("EthercatFramesLostTracker", () => {
     expect(mcVals).toEqual([0, 0, 3, 0]);
   });
 
-  it("starts the 1Hz ticker on first event and flushes into ethercatFramesLostHistoryStore", async () => {
+  it("does not replay stale last_consecutive into Max Consecutive or burstSeconds on later rescued retries", () => {
+    const t0 = 1_700_000_000_000;
+    const tracker = new EthercatFramesLostTracker(t0);
+
+    tracker.recordEvent({
+      total: 0,
+      last_consecutive: 0,
+      last_failed_at: null,
+      frame_losses_total: 0,
+      rescued_retries_total: 0,
+      link_drops_total: 0,
+    });
+
+    tracker.recordEvent({
+      total: 5,
+      last_consecutive: 5,
+      last_failed_at: t0 + 200,
+      frame_losses_total: 5,
+      rescued_retries_total: 0,
+      link_drops_total: 0,
+    });
+    const afterBurst = tracker.flush(t0 + 1000);
+    expect(afterBurst.stats.burstSeconds).toBe(1);
+    expect(afterBurst.stats.peakConsecutive).toBe(5);
+
+    // Rescued retry increases frame_losses_total without increasing hard failure total
+    tracker.recordEvent({
+      total: 5,
+      last_consecutive: 5,
+      last_failed_at: t0 + 1500,
+      frame_losses_total: 6,
+      rescued_retries_total: 1,
+      link_drops_total: 0,
+    });
+    const afterRetry = tracker.flush(t0 + 2000);
+    const [, flVals] = extractDataFromSeries(afterRetry.framesLostPerSec.long);
+    const [, mcVals] = extractDataFromSeries(
+      afterRetry.maxConsecutivePerSec.long,
+    );
+
+    expect(flVals.at(-1)).toBe(1);
+    expect(mcVals.at(-1)).toBe(0);
+    expect(afterRetry.stats.burstSeconds).toBe(1);
+    expect(afterRetry.stats.singleFrameGlitchSeconds).toBe(0);
+    expect(afterRetry.stats.rescuedRetriesTotal).toBe(1);
+  });
+
+  it("does not replay stale last_consecutive from a prior link drop onto a subsequent rescued retry", () => {
+    const t0 = 1_700_000_000_000;
+    const tracker = new EthercatFramesLostTracker(t0);
+
+    tracker.recordEvent({
+      total: 0,
+      last_consecutive: 0,
+      last_failed_at: null,
+      frame_losses_total: 0,
+      rescued_retries_total: 0,
+      link_drops_total: 0,
+    });
+
+    tracker.recordEvent({
+      total: 5,
+      last_consecutive: 5,
+      last_failed_at: t0 + 200,
+      frame_losses_total: 0,
+      rescued_retries_total: 0,
+      link_drops_total: 1,
+      carrier_down: true,
+    });
+    tracker.flush(t0 + 1000);
+
+    tracker.recordEvent({
+      total: 5,
+      last_consecutive: 5,
+      last_failed_at: t0 + 1500,
+      frame_losses_total: 1,
+      rescued_retries_total: 1,
+      link_drops_total: 1,
+      carrier_down: false,
+    });
+    const snapshot = tracker.flush(t0 + 2000);
+    const [, flVals] = extractDataFromSeries(snapshot.framesLostPerSec.long);
+    const [, mcVals] = extractDataFromSeries(
+      snapshot.maxConsecutivePerSec.long,
+    );
+
+    expect(flVals.at(-1)).toBe(1);
+    expect(mcVals.at(-1)).toBe(0);
+    expect(snapshot.stats.burstSeconds).toBe(0);
+  });
+
+  it("starts the 1Hz ticker on first event, flushes into ethercatFramesLostHistoryStore, and stops cleanly", async () => {
     vi.useFakeTimers();
+    let stopTicker: (() => void) | undefined;
     try {
       const base = 1_700_000_000_000;
       vi.setSystemTime(base);
       vi.resetModules();
 
-      const { ethercatFramesLostHistoryStore, recordEthercatFramesLostEvent } =
-        await import("@/client/ethercatFramesLostHistory");
+      const {
+        ethercatFramesLostHistoryStore,
+        recordEthercatFramesLostEvent,
+        stopEthercatFramesLostTicker,
+      } = await import("@/client/ethercatFramesLostHistory");
+      stopTicker = stopEthercatFramesLostTicker;
 
       const listener = vi.fn();
       const unsub = ethercatFramesLostHistoryStore.subscribe(listener);
@@ -343,8 +439,13 @@ describe("EthercatFramesLostTracker", () => {
         rescuedRetriesTotal: 0,
       });
 
+      stopEthercatFramesLostTicker();
+      vi.advanceTimersByTime(3000);
+      expect(listener).toHaveBeenCalledTimes(1);
+
       unsub();
     } finally {
+      stopTicker?.();
       vi.clearAllTimers();
       vi.useRealTimers();
     }

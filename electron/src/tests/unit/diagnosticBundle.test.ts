@@ -190,4 +190,25 @@ describe("diagnostic-bundle", () => {
       ),
     ).toBe(true);
   });
+
+  it("awaits async readFile and listDir providers cleanly", async () => {
+    const bundle = await collectDiagnosticBundle({
+      now: new Date("2026-12-02T10:00:00.000Z"),
+      platform: "linux",
+      listDir: async (dir) => (dir === "/sys/class/net" ? ["lo", "eth0"] : []),
+      readFile: async (filePath) => {
+        if (filePath === "/run/current-system/nixos-version") {
+          return "26.11.test";
+        }
+        if (filePath === "/sys/class/net/eth0/operstate") {
+          return "up";
+        }
+        return null;
+      },
+      runCommand: async () => ({ ok: true, output: "ok" }),
+    });
+
+    expect(bundle).toContain("26.11.test");
+    expect(bundle).toContain("eth0: operstate=up");
+  });
 });

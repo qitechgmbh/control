@@ -67,19 +67,19 @@ function EthercatFrameSkipsSection({
       {
         newData: linkDropsPerSec,
         title: "Link Drops",
-        color: "#7c3aed",
+        color: "#ef4444",
         headerValue: linkDropsTotal,
       },
       {
         newData: framesLostPerSec,
-        title: "Frame Losses (incl. Retries)",
-        color: "#ef4444",
+        title: "Frame Losses",
+        color: "#f59e0b",
         headerValue: frameLossesTotal,
       },
       {
         newData: maxConsecutivePerSec,
         title: "Max Consecutive",
-        color: "#f59e0b",
+        color: "#3b82f6",
         headerValue: stats.peakConsecutive,
       },
     ],
@@ -99,77 +99,81 @@ function EthercatFrameSkipsSection({
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div
-          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3"
           title="Physical Ethernet link-drop episodes detected via NIC carrier=0"
         >
           <div className="text-xs font-medium text-neutral-500">Link Drops</div>
           <div
-            className={`mt-0.5 font-mono text-lg font-bold ${
+            className={`mt-1 font-mono text-lg font-semibold ${
               linkDropsTotal > 0 || carrierDown
-                ? "text-purple-700"
+                ? "text-red-600"
                 : "text-neutral-900"
             }`}
           >
             {linkDropsTotal}
           </div>
           {carrierDown && (
-            <div className="text-[11px] font-semibold text-red-600">
-              Link Down
-            </div>
+            <div className="text-xs font-medium text-red-600">Link Down</div>
           )}
         </div>
         <div
-          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3"
           title="Lost frames while Ethernet link stayed up, including frames recovered by internal 25 ms PDU retries"
         >
           <div className="text-xs font-medium text-neutral-500">
-            Frame Losses (incl. Retries)
+            Frame Losses
           </div>
           <div
-            className={`mt-0.5 font-mono text-lg font-bold ${
-              frameLossesTotal > 0 ? "text-red-600" : "text-neutral-900"
+            className={`mt-1 font-mono text-lg font-semibold ${
+              frameLossesTotal > 0 ? "text-amber-600" : "text-neutral-900"
             }`}
           >
             {frameLossesTotal}
           </div>
-          <div className="text-[11px] text-neutral-500">
+          <div className="text-xs text-neutral-500">
             {rescuedRetriesTotal} rescued retries
           </div>
         </div>
-        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs">
+        <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3">
           <div className="text-xs font-medium text-neutral-500">Peak Rate</div>
-          <div className="mt-0.5 font-mono text-lg font-bold text-neutral-900">
+          <div className="mt-1 font-mono text-lg font-semibold text-neutral-900">
             {stats.peakPerSec} / s
           </div>
         </div>
-        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs">
+        <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3">
           <div className="text-xs font-medium text-neutral-500">
             Peak Consecutive
           </div>
-          <div className="mt-0.5 font-mono text-lg font-bold text-neutral-900">
+          <div className="mt-1 font-mono text-lg font-semibold text-neutral-900">
             {stats.peakConsecutive}
           </div>
         </div>
         <div
-          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3"
           title="Seconds where max consecutive skips stayed at 1 (typical for isolated scheduler jitter)"
         >
           <div className="text-xs font-medium text-neutral-500">
-            Isolated Glitches (1 consec.)
+            Single-Frame Glitches
           </div>
-          <div className="mt-0.5 font-mono text-lg font-bold text-amber-600">
+          <div
+            className={`mt-1 font-mono text-lg font-semibold ${
+              stats.singleFrameGlitchSeconds > 0
+                ? "text-amber-600"
+                : "text-neutral-900"
+            }`}
+          >
             {stats.singleFrameGlitchSeconds} s
           </div>
         </div>
         <div
-          className="rounded-xl border border-neutral-200 bg-white px-4 py-2.5 shadow-xs"
+          className="rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3"
           title="Seconds with 2 or more consecutive frames lost"
         >
           <div className="text-xs font-medium text-neutral-500">
-            Consecutive Bursts (&gt;1)
+            Multi-Frame Bursts
           </div>
           <div
-            className={`mt-0.5 font-mono text-lg font-bold ${
+            className={`mt-1 font-mono text-lg font-semibold ${
               stats.burstSeconds > 0 ? "text-red-600" : "text-neutral-900"
             }`}
           >
@@ -318,6 +322,7 @@ export function EthercatPage() {
     getCoreRowModel: getCoreRowModel(),
   });
 
+  const hasFramesLostReport = ethercatFramesLost !== null;
   const frameLossesTotal = ethercatFramesLost?.data.frame_losses_total ?? 0;
   const rescuedRetriesTotal =
     ethercatFramesLost?.data.rescued_retries_total ?? 0;
@@ -336,10 +341,12 @@ export function EthercatPage() {
           <TableRow>
             <TableHead>Ethernet Interface</TableHead>
             <TableCell>
-              {ethercatInterfaceDiscovery?.data.Discovering ? (
+              {!backendConnected ? (
+                <span>Reconnecting…</span>
+              ) : ethercatInterfaceDiscovery?.data.Discovering ? (
                 <span>Discovering...</span>
               ) : ethercatInterfaceDiscovery?.data.Done ? (
-                <Value value={ethercatInterfaceDiscovery?.data.Done} />
+                <Value value={ethercatInterfaceDiscovery.data.Done} />
               ) : (
                 <span>Not Discovering</span>
               )}
@@ -358,16 +365,23 @@ export function EthercatPage() {
                         : etherCatState === "op"
                           ? allSubdevicesOperational
                             ? "bg-green-400"
-                            : "bg-amber-500"
+                            : hasFramesLostReport
+                              ? "bg-amber-500"
+                              : "bg-neutral-400"
                           : "bg-neutral-400"
                   }`}
                 />
                 <span className="text-xs text-neutral-500">
                   {!backendConnected
                     ? "disconnected"
-                    : etherCatState === "op" && !allSubdevicesOperational
+                    : etherCatState === "op" &&
+                        hasFramesLostReport &&
+                        !allSubdevicesOperational
                       ? "op (subdevice recovering)"
-                      : etherCatState}
+                      : (etherCatState ??
+                        (ethercatInterfaceDiscovery?.data.Discovering
+                          ? "discovering"
+                          : "initializing"))}
                 </span>
               </div>
             </TableCell>
@@ -377,14 +391,14 @@ export function EthercatPage() {
             <TableCell
               className={
                 linkDropsTotal > 0 || carrierDown
-                  ? "font-bold text-purple-700"
+                  ? "font-bold text-red-600"
                   : undefined
               }
             >
               <div className="flex items-center gap-2">
                 <Value value={linkDropsTotal} />
                 {carrierDown && (
-                  <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
+                  <span className="inline-flex items-center rounded-md border border-red-300 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600">
                     Link Down
                   </span>
                 )}
@@ -392,10 +406,10 @@ export function EthercatPage() {
             </TableCell>
           </TableRow>
           <TableRow>
-            <TableHead>Frame Losses (incl. Retries)</TableHead>
+            <TableHead>Frame Losses</TableHead>
             <TableCell
               className={
-                frameLossesTotal > 0 ? "font-bold text-red-600" : undefined
+                frameLossesTotal > 0 ? "font-bold text-amber-600" : undefined
               }
             >
               <div className="flex items-center gap-2">

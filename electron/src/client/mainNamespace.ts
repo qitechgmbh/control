@@ -248,6 +248,10 @@ export function mainMessageHandler(
         store.setState((state) => ({
           ...state,
           ethercatState: parsed,
+          isIntentionalPreop:
+            parsed.data.State.toLowerCase() === "op"
+              ? false
+              : state.isIntentionalPreop,
           lastEthercatDisconnectError: resolveEthercatDisconnectNotice(
             state.lastEthercatDisconnectError,
             {

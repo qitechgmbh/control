@@ -42,6 +42,7 @@ export function TroubleshootPage() {
     try {
       const result = await restartBackend();
       if (result.success) {
+        mainNamespaceStore.setState({ isIntentionalPreop: false });
         toast.success("Backend service restart initiated");
       } else {
         toast.error(`Failed to restart backend: ${result.error}`);

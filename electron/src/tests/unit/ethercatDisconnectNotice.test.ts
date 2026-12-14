@@ -15,12 +15,14 @@ vi.mock("@/routes/router", () => ({
 }));
 
 describe("mainMessageHandler disconnect & disturbance tracking", () => {
-  it("sets lastEthercatDisconnectError, fires 15s toast, survives disconnect and non-op states, and clears on op", async () => {
+  it("sets lastEthercatDisconnectError, fires 15s toast, survives disconnect and PreOp, and marks recovered only on confirmed OP", async () => {
     toastErrorMock.mockReset();
     vi.resetModules();
 
     const { createMainNamespaceStore, mainMessageHandler } =
       await import("@/client/mainNamespace");
+    const { resolveEthercatDisconnectNotice } =
+      await import("@/client/ethercatDisconnectNotice");
     const { ThrottledStoreUpdater } = await import("@/client/socketioStore");
 
     const store = createMainNamespaceStore();
@@ -28,7 +30,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     const handler = mainMessageHandler(store, updater);
     const ts = 1_700_000_000_500;
     const errorMessage =
-      "EtherCAT runtime stopped after fatal bus error — restarting backend automatically...";
+      "EtherCAT connection lost. Restarting backend automatically.";
 
     handler({
       name: "EthercatDevicesEvent",
@@ -38,13 +40,13 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
 
     expect(store.getState().lastEthercatDisconnectError).toEqual({
       cause: "runtime_stopped",
-      title: "EtherCAT Runtime Stopped",
+      title: "EtherCAT Connection Lost",
       message: errorMessage,
       ts,
       recoveredToOp: false,
     });
     expect(toastErrorMock).toHaveBeenCalledTimes(1);
-    expect(toastErrorMock).toHaveBeenCalledWith("EtherCAT Runtime Stopped", {
+    expect(toastErrorMock).toHaveBeenCalledWith("EtherCAT Connection Lost", {
       description: errorMessage,
       duration: 15000,
     });
@@ -53,6 +55,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     store.setState({
       ethercatDevices: null,
       ethercatState: null,
+      ethercatFramesLost: null,
       machines: null,
       ethercatInterfaceDiscovery: null,
     });
@@ -62,7 +65,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
       ts,
     });
 
-    // Intermediate non-op states must NOT prematurely clear the error notice
+    // Intermediate non-op states and PreOp devices_done must NOT prematurely clear the notice
     handler({
       name: "EthercatStateEvent",
       data: { State: "lost" },
@@ -73,10 +76,16 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
       data: { State: "preop" },
       ts: ts + 2000,
     });
+    handler({
+      name: "EthercatDevicesEvent",
+      data: { Done: { devices: [] } },
+      ts: ts + 2100,
+    });
     expect(store.getState().lastEthercatDisconnectError).toMatchObject({
       cause: "runtime_stopped",
       message: errorMessage,
       ts,
+      recoveredToOp: false,
     });
 
     // Trailing frames_lost event must NOT downgrade an active runtime_stopped notice
@@ -98,13 +107,43 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
       "runtime_stopped",
     );
 
-    // Clears once backend returns to OP
+    // State("op") while all_subdevices_operational is still false must NOT clear or mark recovered
     handler({
       name: "EthercatStateEvent",
       data: { State: "op" },
       ts: ts + 10_000,
     });
-    expect(store.getState().lastEthercatDisconnectError).toBeNull();
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "runtime_stopped",
+      recoveredToOp: false,
+    });
+
+    // Confirmed operational report transitions runtime_stopped to recoveredToOp: true
+    handler({
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 0,
+        last_consecutive: 0,
+        last_failed_at: null,
+        frame_losses_total: 0,
+        rescued_retries_total: 0,
+        link_drops_total: 0,
+        carrier_down: false,
+        all_subdevices_operational: true,
+      },
+      ts: ts + 10_100,
+    });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "runtime_stopped",
+      recoveredToOp: true,
+    });
+
+    // Dismiss clears the recovered notice cleanly
+    const dismissed = resolveEthercatDisconnectNotice(
+      store.getState().lastEthercatDisconnectError,
+      { kind: "dismiss" },
+    );
+    expect(dismissed.next).toBeNull();
 
     updater.destroy();
   });
@@ -247,7 +286,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     updater.destroy();
   });
 
-  it("retains lastConnectedMachines when machines list empties on >30s bus disconnect and reports > 30 s", async () => {
+  it("retains lastConnectedMachines and suppresses duplicate toast when escalating from <30s link_drop to >30s runtime_stopped", async () => {
     toastErrorMock.mockReset();
     vi.resetModules();
 
@@ -274,7 +313,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     });
     expect(store.getState().lastConnectedMachines).toEqual([winder]);
 
-    // Link drop followed by fatal runtime stop reports > 30 s
+    // Link drop followed by fatal runtime stop escalates smoothly without a 2nd toast
     handler({
       name: "EthercatFramesLostEvent",
       data: {
@@ -289,14 +328,24 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
       },
       ts: 1_700_000_021_000,
     });
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+
     handler({
       name: "EthercatDevicesEvent",
-      data: { Error: "EtherCAT runtime stopped" },
+      data: {
+        Error: "EtherCAT connection lost. Restarting backend automatically.",
+      },
       ts: 1_700_000_051_000,
     });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "runtime_stopped",
+      title: "EtherCAT Link Lost",
+      recoveredToOp: false,
+    });
     expect(store.getState().lastEthercatDisconnectError?.message).toContain(
-      "(> 30 s)",
+      "> 30 s",
     );
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
 
     // Bus lost -> backend broadcasts empty machines array
     handler({
@@ -306,6 +355,36 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     });
     expect(store.getState().machines?.data.machines).toEqual([]);
     expect(store.getState().lastConnectedMachines).toEqual([winder]);
+
+    updater.destroy();
+  });
+
+  it("resets isIntentionalPreop back to false once EtherCAT returns to OP", async () => {
+    toastErrorMock.mockReset();
+    vi.resetModules();
+
+    const { createMainNamespaceStore, mainMessageHandler } =
+      await import("@/client/mainNamespace");
+    const { ThrottledStoreUpdater } = await import("@/client/socketioStore");
+
+    const store = createMainNamespaceStore();
+    const updater = new ThrottledStoreUpdater(store);
+    const handler = mainMessageHandler(store, updater);
+
+    store.setState({ isIntentionalPreop: true });
+    handler({
+      name: "EthercatStateEvent",
+      data: { State: "preop" },
+      ts: 1_700_000_080_000,
+    });
+    expect(store.getState().isIntentionalPreop).toBe(true);
+
+    handler({
+      name: "EthercatStateEvent",
+      data: { State: "op" },
+      ts: 1_700_000_090_000,
+    });
+    expect(store.getState().isIntentionalPreop).toBe(false);
 
     updater.destroy();
   });
@@ -380,7 +459,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     });
 
     // Even if a stale/default payload claims all_subdevices_operational: true before OP,
-    // missing State("op") prevents false Ready (OP) recovery
+    // missing State("op") prevents false Connection Restored recovery
     handler({
       name: "EthercatFramesLostEvent",
       data: {

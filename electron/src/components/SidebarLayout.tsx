@@ -80,6 +80,7 @@ export function SidebarLayout() {
     ethercatState,
     ethercatDevices,
     ethercatInterfaceDiscovery,
+    lastEthercatDisconnectError,
     isIntentionalPreop,
   } = useMainNamespace();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
@@ -96,7 +97,7 @@ export function SidebarLayout() {
       router.navigate({ to: "/_sidebar/setup/ethercat" });
       const result = await restartBackend();
       if (result.success) {
-        toast.success(`Reconnecting ${machineName} (EtherCAT backend restart)`);
+        toast.success(`Reconnecting ${machineName}...`);
       } else {
         toast.error(`Reconnect failed: ${result.error ?? "unknown error"}`);
       }
@@ -144,9 +145,23 @@ export function SidebarLayout() {
     );
 
     if (!machineExists) {
-      router.navigate({ to: "/_sidebar/setup/machines" });
+      const isEthercatRuntimeLost =
+        ethercatState?.data.State.toLowerCase() === "lost" ||
+        lastEthercatDisconnectError?.cause === "runtime_stopped";
+      router.navigate({
+        to: isEthercatRuntimeLost
+          ? "/_sidebar/setup/ethercat"
+          : "/_sidebar/setup/machines",
+      });
     }
-  }, [machines, machinesEvent, routerState.location.pathname, router]);
+  }, [
+    machines,
+    machinesEvent,
+    ethercatState,
+    lastEthercatDisconnectError,
+    routerState.location.pathname,
+    router,
+  ]);
 
   const items: SidebarItemContent[] = [
     ...machines.map((machine) => ({
@@ -172,20 +187,27 @@ export function SidebarLayout() {
   ];
 
   const ethercatStateLower = ethercatState?.data.State.toLowerCase();
+  const isEthercatDiscovering =
+    !isIntentionalPreop &&
+    !machinesEvent?.data &&
+    ethercatInterfaceDiscovery?.data.Discovering === true;
   const isEthercatInitializing =
     !isIntentionalPreop &&
     !machinesEvent?.data &&
-    (ethercatInterfaceDiscovery?.data.Discovering === true ||
-      ethercatDevices?.data.Initializing === true ||
+    (ethercatDevices?.data.Initializing === true ||
+      ethercatStateLower === "booting" ||
       ethercatStateLower === "init" ||
-      ethercatStateLower === "safeop" ||
-      ethercatStateLower === "boot");
+      ethercatStateLower === "preop" ||
+      ethercatStateLower === "preoppdi" ||
+      ethercatStateLower === "safeop");
 
   const statusNotice = !backendConnected
     ? "EtherCAT restarting…"
-    : isEthercatInitializing
-      ? "Initializing EtherCAT…"
-      : null;
+    : isEthercatDiscovering
+      ? "Searching for EtherCAT…"
+      : isEthercatInitializing
+        ? "Initializing EtherCAT…"
+        : null;
 
   // width measuring
   const outletRef = React.useRef<HTMLDivElement>(null);
@@ -223,15 +245,18 @@ export function SidebarLayout() {
               type="button"
               disabled={isReconnecting}
               onClick={() => handleLinkLostReconnect(machine.name)}
-              title="Click to reconnect EtherCAT backend"
+              title="Reconnect EtherCAT"
               className="relative h-18 w-full px-2 text-left disabled:opacity-60"
             >
-              <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-amber-400 bg-amber-50 px-2 text-center text-sm font-medium text-amber-950 hover:bg-amber-100">
+              <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-amber-300 bg-amber-50 px-2 text-center text-sm font-medium text-amber-900 hover:bg-amber-100">
                 <span className="flex items-center gap-1.5">
-                  <Icon name="lu:Unplug" className="size-4 shrink-0" />
+                  <Icon
+                    name="lu:Unplug"
+                    className="size-4! shrink-0 text-amber-600"
+                  />
                   <span>{machine.name} (Link Lost)</span>
                 </span>
-                <span className="text-[11px] font-normal text-amber-800">
+                <span className="text-xs font-normal text-amber-700">
                   {isReconnecting ? "Reconnecting…" : "Click to reconnect"}
                 </span>
               </div>
@@ -246,7 +271,7 @@ export function SidebarLayout() {
             </Fragment>
           ))}
           {statusNotice && (
-            <div className="mx-2 rounded-lg bg-amber-100 px-3 py-2 text-center text-xs font-medium text-amber-900">
+            <div className="mx-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-center text-xs font-medium text-amber-800">
               {statusNotice}
             </div>
           )}

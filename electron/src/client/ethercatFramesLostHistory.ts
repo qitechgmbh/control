@@ -63,6 +63,7 @@ export class EthercatFramesLostTracker {
   private insertMaxConsecutive!: TimeSeriesWithInsert["insert"];
   private insertLinkDrops!: TimeSeriesWithInsert["insert"];
 
+  private lastHardTotal: number | null = null;
   private lastFrameLossesTotal: number | null = null;
   private lastLinkDropsTotal: number | null = null;
   private bucketFramesLost = 0;
@@ -116,6 +117,7 @@ export class EthercatFramesLostTracker {
     this.framesLostSeries = flSeries;
     this.maxConsecutiveSeries = mcSeries;
     this.linkDropsSeries = ldSeries;
+    this.lastHardTotal = null;
     this.lastFrameLossesTotal = null;
     this.lastLinkDropsTotal = null;
     this.bucketFramesLost = 0;
@@ -136,32 +138,44 @@ export class EthercatFramesLostTracker {
     };
 
     if (
+      this.lastHardTotal === null ||
       this.lastFrameLossesTotal === null ||
       this.lastLinkDropsTotal === null
     ) {
+      this.lastHardTotal = data.total;
       this.lastFrameLossesTotal = frameLossesTotal;
       this.lastLinkDropsTotal = linkDropsTotal;
       return;
     }
 
+    const hardFailuresIncreased =
+      data.total < this.lastHardTotal
+        ? data.total > 0
+        : data.total > this.lastHardTotal;
+    this.lastHardTotal = data.total;
+
     if (frameLossesTotal < this.lastFrameLossesTotal) {
       this.lastFrameLossesTotal = frameLossesTotal;
       if (frameLossesTotal > 0) {
         this.bucketFramesLost += frameLossesTotal;
-        this.bucketMaxConsecutive = Math.max(
-          this.bucketMaxConsecutive,
-          data.last_consecutive,
-        );
+        if (hardFailuresIncreased) {
+          this.bucketMaxConsecutive = Math.max(
+            this.bucketMaxConsecutive,
+            data.last_consecutive,
+          );
+        }
       }
     } else {
       const frameDelta = frameLossesTotal - this.lastFrameLossesTotal;
       if (frameDelta > 0) {
         this.lastFrameLossesTotal = frameLossesTotal;
         this.bucketFramesLost += frameDelta;
-        this.bucketMaxConsecutive = Math.max(
-          this.bucketMaxConsecutive,
-          data.last_consecutive,
-        );
+        if (hardFailuresIncreased) {
+          this.bucketMaxConsecutive = Math.max(
+            this.bucketMaxConsecutive,
+            data.last_consecutive,
+          );
+        }
       }
     }
 
@@ -250,6 +264,13 @@ function ensureFramesLostTickerStarted(): void {
       framesLostTracker.flush(Date.now()),
     );
   }, ETHERCAT_FRAMES_LOST_FLUSH_INTERVAL_MS);
+}
+
+export function stopEthercatFramesLostTicker(): void {
+  if (framesLostTickerId !== null) {
+    clearInterval(framesLostTickerId);
+    framesLostTickerId = null;
+  }
 }
 
 export function recordEthercatFramesLostEvent(
