@@ -139,7 +139,8 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         realtime_optimizations: None,
         dc_config,
         wkc_mismatch_threshold: 5,
-        op_ramp_grace_cycles: 10000,
+        // ~1 ms per cycle: 10 s was too short for a cold boot, where some SubDevices reach OP late.
+        op_ramp_grace_cycles: 30000,
         max_consecutive_tx_rx_failures: 5,
     };
 
