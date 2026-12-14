@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/readme/header.png" alt="QiTech Framework: direct electronics control from any PC, no PLC required" width="100%">
+  <img src="docs/readme/header.png" alt="QiTech: direct electronics control from any PC, no PLC required" width="100%">
 </p>
 
 <h1 align="center">Next-Gen Machine Software</h1>
 
 <p align="center">
-  <a href="https://github.com/qitechgmbh/control/stargazers"><img src="https://img.shields.io/badge/framework%20stars-300%2B-FFB600?style=flat" alt="QiTech Framework stars: 300+"></a>
+  <a href="https://github.com/qitechgmbh/control/stargazers"><img src="https://img.shields.io/badge/QiTech%20stars-300%2B-FFB600?style=flat" alt="QiTech stars: 300+"></a>
   <a href="https://www.youtube.com/@qitechde"><img src="https://img.shields.io/badge/youtube%20views-5M%2B-e36209?style=flat" alt="5M+ YouTube views"></a>
   <img src="https://img.shields.io/badge/machines-100%2B%20in%20field-e36209?style=flat" alt="100+ machines in the field">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL-2da44e?style=flat" alt="License: LGPL"></a>
@@ -40,13 +40,13 @@
 ## Architecture
 
 <p align="center">
-  <img src="docs/readme/architecture.png" alt="QiTech Framework architecture: qitech_control, qitech_core and qitech_lib, two use cases, on top of I/O modules from any vendor" width="100%">
+  <img src="docs/readme/architecture.png" alt="QiTech architecture: qitech_control, qitech_framework and qitech_lib, two use cases, on top of I/O modules from any vendor" width="100%">
 </p>
 
-Our framework is modular. This repo, QiTech Control, holds the UI and business logic of our own [QiTech machines](https://www.youtube.com/watch?v=-oit9mrCWc4) as a demo. You can clone this or give it to your agents as a reference.
+Our software is modular. This repo, QiTech Control, holds the UI and business logic of our own [QiTech machines](https://www.youtube.com/watch?v=-oit9mrCWc4) as a demo. You can clone this or give it to your agents as a reference.
 
 **Use case A: Clone everything**<br>
-For your machines, put your UI and business logic in your own repo, for example `companyxy_control`, on top of [`qitech_core`](https://github.com/qitechgmbh/qitech_framework) (legacy name: `qitech_framework`).
+For your machines, put your UI and business logic in your own repo, for example `companyxy_control`, on top of [`qitech_framework`](https://github.com/qitechgmbh/qitech_framework).
 
 **Use case B: Drivers only**<br>
 Use only [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib) for direct electronics control, as a drop-in replacement for your PLC.
@@ -95,7 +95,7 @@ Clone it, or give it to your agents as a reference.
 
 ### Tech stack
 
-**Backend:** Rust on [`qitech_core`](https://github.com/qitechgmbh/qitech_framework) (legacy name: `qitech_framework`) and [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib), [axum](https://docs.rs/axum/latest/axum/) for the REST API, [Socket.IO](https://socket.io/) for real-time communication<br>
+**Backend:** Rust on [`qitech_framework`](https://github.com/qitechgmbh/qitech_framework) and [`qitech_lib`](https://github.com/qitechgmbh/qitech_lib), [axum](https://docs.rs/axum/latest/axum/) for the REST API, [Socket.IO](https://socket.io/) for real-time communication<br>
 **Frontend:** [Electron](https://www.electronjs.org/) + [React](https://react.dev/) with [shadcn/ui](https://ui.shadcn.com/) components and [Tailwind](https://tailwindcss.com/) styling<br>
 **OS:** `/nixos`, custom Linux with realtime kernel, reproducible builds
 
@@ -152,7 +152,7 @@ Issues and pull requests are welcome. New terminal driver, new machine, better d
       We are also working on TÜV-verified, compliant update modules with public key infrastructure, admin roles and 2FA for all machines. This matters most if you ship many machines into the EU.
     </td>
     <td valign="top">
-      QiTech Framework does not run safety logic. Safety comes from autonomous safety modules from WAGO or Beckhoff, or from external PILZ safety PLCs.<br><br>
+      QiTech software does not run safety logic. Safety comes from autonomous safety modules from WAGO or Beckhoff, or from external PILZ safety PLCs.<br><br>
       We are building <code>qitech_safety_lib</code>: drivers and diagnostics for all safety modules. It will be source-available under a commercial license.
     </td>
   </tr>
