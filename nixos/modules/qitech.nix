@@ -88,6 +88,9 @@ in
     systemd.services.qitech-control-server = {
       description = "QiTech Control Server";
       wantedBy = [ "multi-user.target" ];
+      # Not ordered after ClickHouse: the server migrates the database in the background
+      # and retries until ClickHouse answers, so a slow or failing ClickHouse can't hold
+      # up the machines.
       after = [ "network.target" ];
 
       serviceConfig = {
@@ -95,6 +98,8 @@ in
         Slice = "rt.slice";
         User = cfg.user;
         Group = cfg.group;
+        # read the whole system journal, which the server copies into ClickHouse
+        SupplementaryGroups = [ "systemd-journal" ];
         ExecStart = "${cfg.package}/bin/qitech_control";
         Restart = "always";
         RestartSec = "10s";

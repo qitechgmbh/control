@@ -1,4 +1,4 @@
-import { Topbar } from "@/components/Topbar";
+import { Topbar } from "@/components/layout/Topbar";
 import { useParams } from "@tanstack/react-router";
 import React from "react";
 import { AquapathVariant } from "./variants";
