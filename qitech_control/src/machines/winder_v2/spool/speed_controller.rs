@@ -7,6 +7,7 @@ use qitech_framework::machine::Measurement;
 use qitech_framework::machine::StateProperty;
 use qitech_lib::units::Angle;
 use qitech_lib::units::AngularVelocity;
+use qitech_lib::units::ConstZero;
 use qitech_lib::units::Velocity;
 use qitech_lib::units::angle::degree;
 use qitech_lib::units::angular_velocity::revolution_per_minute;
@@ -123,7 +124,7 @@ impl SpeedController {
             SpeedControlAlgorithm::MinMax => self.sa_min_max.compute(input),
         };
 
-        let speed_clamped = speed.max(self.speed_min.get()).min(self.speed_max.get());
+        let speed_clamped = speed.max(AngularVelocity::ZERO).min(self.speed_max.get());
         self.speed_target.set(speed_clamped);
     }
 
@@ -139,6 +140,15 @@ impl SpeedController {
 
     pub fn set_enalbed(&mut self, enabled: bool) {
         self.enabled.set(enabled);
+    }
+
+    pub(super) fn reset_ramp(&mut self) {
+        self.sa_adaptive
+            .acceleration_controller
+            .reset(AngularVelocity::ZERO);
+        self.sa_adaptive.last_max_speed_factor_update = None;
+        self.sa_min_max.reset();
+        self.speed_target.set(AngularVelocity::ZERO);
     }
 }
 

@@ -99,17 +99,54 @@ impl Spool {
                 Mode::Wind => (true, true),
             };
 
+            tracing::info!(?mode, dev_enabled, sc_enabled, "Winder spool mode changed");
             self.device
                 .borrow_mut()
                 .set_enabled(Self::PORT, dev_enabled);
             self.speed_controller.set_enalbed(sc_enabled);
+            if !dev_enabled {
+                self.halt_velocity("standby");
+            }
         }
     }
 
+    pub(super) fn is_bus_operational(&self) -> bool {
+        StepperVelocityEL70x1Device::is_bus_operational(&*self.device.borrow())
+    }
+
+    pub(super) fn halt_for_sensor_fault(&mut self) {
+        self.halt_velocity("tension arm fault");
+    }
+
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
+        if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
+            return;
+        }
         self.speed_controller.update(dt, puller, tension_arm);
         self.update_progress(dt, puller);
         self.sync();
+    }
+
+    fn halt_velocity(&mut self, reason: &'static str) {
+        self.speed_controller.reset_ramp();
+        self.velocity.set(AngularVelocity::ZERO);
+        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+            tracing::warn!(?err, reason, "Failed to zero spool velocity");
+        }
+    }
+
+    fn is_drive_ready(&self) -> bool {
+        let dev = self.device.borrow();
+        if !StepperVelocityEL70x1Device::is_bus_operational(&*dev) {
+            return false;
+        }
+        dev.get_input(Self::PORT).map_or_else(
+            |err| {
+                tracing::trace!(?err, "Spool drive status input unavailable");
+                false
+            },
+            |input| input.ready && !input.error,
+        )
     }
 
     fn update_progress(&mut self, dt: Duration, puller: &Puller) {
