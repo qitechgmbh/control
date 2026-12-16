@@ -42,6 +42,7 @@ export function TroubleshootPage() {
     try {
       const result = await restartBackend();
       if (result.success) {
+        mainNamespaceStore.setState({ isIntentionalPreop: false });
         toast.success("Backend service restart initiated");
       } else {
         toast.error(`Failed to restart backend: ${result.error}`);
@@ -73,7 +74,27 @@ export function TroubleshootPage() {
   const handleExportLogs = async () => {
     setIsExportLoading(true);
     try {
-      const result = await exportLogs();
+      const mainState = mainNamespaceStore.getState();
+      const lastEthercatDisconnectError =
+        "lastEthercatDisconnectError" in mainState
+          ? mainState.lastEthercatDisconnectError
+          : null;
+      const uiSnapshot = JSON.stringify(
+        {
+          capturedAtIso: new Date().toISOString(),
+          ethercatState: mainState.ethercatState?.data ?? null,
+          ethercatInterfaceDiscovery:
+            mainState.ethercatInterfaceDiscovery?.data ?? null,
+          ethercatDevices: mainState.ethercatDevices?.data ?? null,
+          ethercatFramesLost: mainState.ethercatFramesLost?.data ?? null,
+          machines: mainState.machines?.data ?? null,
+          isIntentionalPreop: mainState.isIntentionalPreop,
+          lastEthercatDisconnectError,
+        },
+        null,
+        2,
+      );
+      const result = await exportLogs(uiSnapshot);
       notifyResult(result);
     } catch (error) {
       toast.error(`Failed to export Logs: ${error}`);
