@@ -435,7 +435,7 @@ impl MitsubishiCS80 {
             request.priority as u32,
             request.request,
             no_response_expected,
-            Some(request.request_type.timeout_duration().as_nanos() as u32),
+            Some(request.request_type.timeout_duration().as_nanos() as u64),
         );
     }
 
