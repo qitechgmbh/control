@@ -245,8 +245,19 @@ impl ModbusSerialInterface {
         self.response = None;
         match self.state {
             State::WaitingForResponse => self.poll_waiting_response(now_ts, serial_interface),
-            State::ReadyToSend => self.dispatch_next_request(now_ts, serial_interface),
-            State::WaitingForReceiveAccept => self.complete_receive_accept(now_ts),
+            State::ReadyToSend => {
+                self.send_modbus_request(serial_interface);
+                self.state_entered_at = now_ts;
+                // Remove the sent request
+                self.request_map.remove(&self.last_message_id);
+                self.request_metadata_map.remove(&self.last_message_id);
+                self.increment_ignored_times();
+            }
+            State::WaitingForReceiveAccept => {
+                // Waste at least one Ethercat Cycle here to ensure that request/response stay in sync
+                self.state = State::ReadyToSend;
+                self.state_entered_at = now_ts;
+            }
             State::WaitingForRequestAccept => {
                 self.poll_waiting_request_accept(now_ts, serial_interface);
             }
@@ -306,24 +317,6 @@ impl ModbusSerialInterface {
             "Modbus response stalled; re-initializing EL6021 serial handshake",
             Some(stall_timeout),
         );
-    }
-
-    fn dispatch_next_request(
-        &mut self,
-        now_ts: Instant,
-        serial_interface: &mut dyn SerialInterfaceDevice,
-    ) {
-        self.send_modbus_request(serial_interface);
-        self.state_entered_at = now_ts;
-        self.request_map.remove(&self.last_message_id);
-        self.request_metadata_map.remove(&self.last_message_id);
-        self.increment_ignored_times();
-    }
-
-    fn complete_receive_accept(&mut self, now_ts: Instant) {
-        // Waste at least one Ethercat Cycle here to ensure that request/response stay in sync
-        self.state = State::ReadyToSend;
-        self.state_entered_at = now_ts;
     }
 
     fn poll_waiting_request_accept(

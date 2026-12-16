@@ -127,10 +127,6 @@ impl Spool {
         self.sync();
     }
 
-    pub fn reset_progress(&mut self) {
-        self.progress.set(Length::ZERO);
-    }
-
     fn halt_velocity(&mut self, reason: &'static str) {
         self.speed_controller.reset_ramp();
         self.velocity.set(AngularVelocity::ZERO);
@@ -173,5 +169,9 @@ impl Spool {
             .set_speed(Self::PORT, steps_per_second);
 
         self.velocity.set(angular_velocity.abs());
+    }
+
+    pub fn reset_progress(&mut self) {
+        self.progress.set(Length::ZERO);
     }
 }

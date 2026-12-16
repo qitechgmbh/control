@@ -21,9 +21,9 @@ qitech_control_core = { path = "qitech_control_core" }
 qitech_lib = { git="https://github.com/qitechgmbh/qitech_lib", rev="c2dc311d9c237c760a056d60c0b57d7b66399674" }
 
 # --- framework ---
-qitech_framework = { git="https://github.com/qitechgmbh/qitech_framework", rev="91cfbd59fd939a308a154040fffc1c0191edd631" }
-qitech_framework_tui = { git="https://github.com/qitechgmbh/qitech_framework", rev="91cfbd59fd939a308a154040fffc1c0191edd631" }
-qitech_framework_hub = { git="https://github.com/qitechgmbh/qitech_framework", rev="91cfbd59fd939a308a154040fffc1c0191edd631" }
+qitech_framework = { git="https://github.com/qitechgmbh/qitech_framework", rev="d1721e075d9faa08e5687cec79122ae972d792fd" }
+qitech_framework_tui = { git="https://github.com/qitechgmbh/qitech_framework", rev="d1721e075d9faa08e5687cec79122ae972d792fd" }
+qitech_framework_hub = { git="https://github.com/qitechgmbh/qitech_framework", rev="d1721e075d9faa08e5687cec79122ae972d792fd" }
 
 
 # --- external ---
