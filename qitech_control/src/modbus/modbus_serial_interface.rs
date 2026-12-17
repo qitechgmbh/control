@@ -7,6 +7,7 @@ use qitech_lib::ethercat_hal::io::serial_interface::SerialInterfaceDevice;
 
 use crate::modbus::ModbusRequest;
 use crate::modbus::ModbusResponse;
+use crate::modbus::exception_code;
 
 #[derive(Debug, Clone)]
 struct RequestMetaData {
@@ -104,6 +105,15 @@ impl ModbusSerialInterface {
                 ));
             }
         };
+
+        // The slave answered, just not with data. Without this the interface would keep waiting
+        // for a response that never comes.
+        if let Some(code) = exception_code(&raw_response) {
+            self.last_message_size = raw_response.len();
+            self.state = State::WaitingForReceiveAccept;
+            return Err(anyhow::anyhow!("modbus exception {code}"));
+        }
+
         let response = ModbusResponse::try_from(raw_response)?;
         self.last_message_size = response.data.len() + 4;
         self.state = State::WaitingForReceiveAccept;
