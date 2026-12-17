@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { roundToDecimals } from "@/lib/decimal";
-import { ColdZone } from "./minExtrusionTemperature";
+import { ColdZone, formatTemperature } from "./minExtrusionTemperature";
 
 type Props = {
   /** The zones blocking extrusion; the dialog is open while this is set. */
@@ -19,9 +19,11 @@ type Props = {
   onOpenSettings: () => void;
 };
 
-// Rounds down, so that 149.96 °C does not show up as 150.0 °C
-const formatTemperature = (value: number) =>
-  `${roundToDecimals(Math.floor(value * 10) / 10, 1)} °C`;
+function describeReading({ temperature, wiringError }: ColdZone): string {
+  if (wiringError) return "No reading, check sensor wiring";
+  if (temperature === undefined) return "No reading yet";
+  return formatTemperature(temperature);
+}
 
 export function MinExtrusionTemperatureDialog({
   coldZones,
@@ -44,14 +46,10 @@ export function MinExtrusionTemperatureDialog({
           </DialogDescription>
         </DialogHeader>
         <ul className="flex flex-col gap-1">
-          {coldZones?.map(({ title, temperature }) => (
-            <li key={title} className="flex justify-between">
-              <span>{title}</span>
-              <span className="font-mono">
-                {temperature === undefined
-                  ? "No reading, check sensor wiring"
-                  : formatTemperature(temperature)}
-              </span>
+          {coldZones?.map((zone) => (
+            <li key={zone.title} className="flex justify-between">
+              <span>{zone.title}</span>
+              <span className="font-mono">{describeReading(zone)}</span>
             </li>
           ))}
         </ul>

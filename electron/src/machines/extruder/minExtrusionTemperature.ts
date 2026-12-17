@@ -1,3 +1,4 @@
+import { roundToDecimals } from "@/lib/decimal";
 import { TimeSeries } from "@/lib/timeseries";
 import { HeatingState } from "./extruder2/extruder2Namespace";
 
@@ -9,8 +10,9 @@ export type ExtrusionZone = {
 
 export type ColdZone = {
   title: string;
-  /** Undefined when the sensor cannot be read. */
+  /** Undefined on a wiring error or before the first reading arrives. */
   temperature?: number;
+  wiringError: boolean;
 };
 
 /**
@@ -24,11 +26,12 @@ export function getColdZones(
 ): ColdZone[] {
   return zones.flatMap(({ title, heatingState, temperature }) => {
     // An unplugged sensor reads 0 °C in the backend
-    const value = heatingState?.wiring_error
-      ? undefined
-      : temperature.current?.value;
+    const wiringError = heatingState?.wiring_error ?? false;
+    const value = wiringError ? undefined : temperature.current?.value;
 
-    return (value ?? 0) < minTemperature ? [{ title, temperature: value }] : [];
+    return (value ?? 0) < minTemperature
+      ? [{ title, temperature: value, wiringError }]
+      : [];
   });
 }
 
@@ -45,4 +48,13 @@ export function isBelowTarget(zones: ExtrusionZone[]): boolean {
 
     return target <= 0 || value < 0.9 * target;
   });
+}
+
+/**
+ * Rounds down, so that 149.96 °C does not show up as 150.0 °C. The inner
+ * rounding removes f32 noise first: the backend sends 149.9 as 149.89999.
+ */
+export function formatTemperature(value: number): string {
+  const tenths = Math.floor(Math.round(value * 1000) / 100);
+  return `${roundToDecimals(tenths / 10, 1)} °C`;
 }
