@@ -198,7 +198,9 @@ export function usePresets<T>({
 
   const importPreset = (json: any) => {
     try {
-      const anyPreset = presetSchema(z.object()).parse(json);
+      // Loose: `z.object()` would strip every setting. The machine's own schema
+      // validates them in `parsePreset`.
+      const anyPreset = presetSchema(z.looseObject({})).parse(json);
 
       if (
         !machineIdentificationEquals(

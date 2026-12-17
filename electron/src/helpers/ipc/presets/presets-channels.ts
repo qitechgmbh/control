@@ -5,7 +5,8 @@ export const PRESETS_CHANGED = "presets:changed";
 
 export type PresetsReadResult =
   | { status: "ok"; content: string; source: "main" | "backup" }
-  | { status: "missing" }
+  /** `setAside`: names the unreadable files were renamed to, if there were any. */
+  | { status: "missing"; setAside: string[] }
   | { status: "error"; error: string };
 
 export type PresetsWriteResult =

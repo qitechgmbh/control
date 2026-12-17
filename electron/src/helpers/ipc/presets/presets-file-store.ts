@@ -76,7 +76,7 @@ export class PresetsFileStore {
     const backupExists = existsSync(this.backupPath);
 
     if (!mainExists && !backupExists) {
-      return { status: "missing" };
+      return { status: "missing", setAside: [] };
     }
 
     const main = readValidJson(this.filePath);
@@ -92,17 +92,20 @@ export class PresetsFileStore {
 
     // Both files exist but are unreadable. Move them aside so the user can
     // keep working and the data can still be recovered manually.
+    const setAside: string[] = [];
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     for (const p of [this.filePath, this.backupPath]) {
       if (existsSync(p)) {
         try {
-          renameSync(p, `${p}.corrupt-${stamp}`);
+          const target = `${p}.corrupt-${stamp}`;
+          renameSync(p, target);
+          setAside.push(path.basename(target));
         } catch (e) {
           return { status: "error", error: String(e) };
         }
       }
     }
-    return { status: "missing" };
+    return { status: "missing", setAside };
   }
 
   /**

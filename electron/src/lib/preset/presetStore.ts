@@ -22,6 +22,16 @@ const presetFileSchema = z.object({
 
 type PresetFile = z.infer<typeof presetFileSchema>;
 
+/** Format written by the old zustand `persist` middleware into localStorage. */
+const legacyLocalStorageSchema = z.object({
+  state: z.object({
+    presets: z.array(z.unknown()).default([]),
+    latestPresetIds: z.array(z.unknown()).default([]),
+  }),
+});
+
+const LEGACY_LOCAL_STORAGE_KEY = "preset-storage";
+
 type PresetStoreData = {
   presets: PersistedPreset[];
   latestPresetIds: Map<string, number>;
@@ -153,6 +163,25 @@ function parseEntries(
   return { presets, latestPresetIds, quarantined };
 }
 
+/** Presets saved before presets.json existed. */
+function readLegacyLocalStorage(): Omit<PresetStoreData, "hydrated"> | null {
+  try {
+    const str = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
+    if (!str) {
+      return null;
+    }
+    const { state } = legacyLocalStorageSchema.parse(JSON.parse(str));
+    return parseEntries(state.presets, state.latestPresetIds, []);
+  } catch (e) {
+    console.error("Could not read legacy presets from localStorage", e);
+    toastError(
+      "Old presets could not be loaded",
+      "The presets saved by the previous version could not be read.",
+    );
+    return null;
+  }
+}
+
 function serialize(state: PresetStoreData): string {
   const file: PresetFile = {
     version: 1,
@@ -201,6 +230,7 @@ function scheduleWrite(state: PresetStoreData) {
 
 async function hydrate() {
   let data: Omit<PresetStoreData, "hydrated"> | null = null;
+  let migrated = false;
 
   try {
     const result = await window.presetStorage.read();
@@ -208,10 +238,24 @@ async function hydrate() {
       const file = presetFileSchema.parse(JSON.parse(result.content));
       data = parseEntries(file.presets, file.latestPresetIds, file.quarantined);
       lastWrittenContent = result.content;
-    } else if (result.status === "error") {
+      if (result.source === "backup") {
+        toastError(
+          "Presets loaded from backup",
+          "presets.json is missing or could not be read. The latest changes may be missing.",
+        );
+      }
+    } else if (result.status === "missing") {
+      if (result.setAside.length > 0) {
+        toastError(
+          "Presets file was corrupt",
+          `The presets could not be read. The files were kept as ${result.setAside.join(", ")}.`,
+        );
+      }
+      data = readLegacyLocalStorage();
+      migrated = data !== null;
+    } else {
       throw new Error(result.error);
     }
-    // "missing": first start, nothing stored yet.
   } catch (e) {
     console.error("Loading presets failed", e);
     // Do not overwrite whatever is on disk with an empty store.
@@ -230,6 +274,12 @@ async function hydrate() {
   }
 
   usePresetStore.setState({ ...(data ?? {}), hydrated: true });
+
+  if (migrated) {
+    // Persist the migrated presets right away. The localStorage copy is left
+    // untouched as a fallback.
+    scheduleWrite(usePresetStore.getState());
+  }
 }
 
 /**

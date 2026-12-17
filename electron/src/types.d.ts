@@ -142,7 +142,7 @@ interface NixOSContext {
 interface PresetStorageContext {
   read: () => Promise<
     | { status: "ok"; content: string; source: "main" | "backup" }
-    | { status: "missing" }
+    | { status: "missing"; setAside: string[] }
     | { status: "error"; error: string }
   >;
   write: (
