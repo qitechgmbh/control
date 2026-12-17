@@ -326,7 +326,6 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
         pdu_timeout: Duration::from_millis(ecat_env.pdu_timeout_ms),
         op_recovery: OpRecoveryConfig {
             enabled: ecat_env.op_recovery_enabled,
-            allowed_identities: None,
             ..OpRecoveryConfig::default()
         },
         default_sync_manager_watchdog: Some(Duration::from_millis(
