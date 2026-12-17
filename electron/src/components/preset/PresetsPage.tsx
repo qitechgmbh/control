@@ -2,7 +2,11 @@ import React, { useEffect } from "react";
 import { ControlGrid } from "@/control/ControlGrid";
 import { Page } from "@/components/layout/Page";
 import { usePresets, UsePresetsParams } from "@/lib/preset/usePresets";
-import { reloadPresets } from "@/lib/preset/presetStore";
+import {
+  reloadPresets,
+  showStartupNotices,
+  usePresetStore,
+} from "@/lib/preset/presetStore";
 import { Preset } from "@/lib/preset/preset";
 import { PresetCard } from "./PresetCard";
 import { PresetPreviewEntries } from "./PresetPreviewTable";
@@ -40,10 +44,16 @@ export function PresetsPage<T>({
 
   const { notifyResult, dialogProps } = useExportDialog();
 
-  // Fallback to the file watcher: always show what is on disk when opened.
+  const hydrated = usePresetStore((store) => store.hydrated);
+
   useEffect(() => {
+    if (!hydrated) {
+      return;
+    }
+    showStartupNotices();
+    // Fallback to the file watcher: always show what is on disk when opened.
     void reloadPresets();
-  }, []);
+  }, [hydrated]);
 
   // Missing values are taken from the "Machine Defaults" preset.
   const machineDefaults = presets.defaultPreset?.data;

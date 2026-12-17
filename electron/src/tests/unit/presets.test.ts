@@ -1,13 +1,18 @@
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement, Fragment } from "react";
 import { z } from "zod";
 import { PresetsFileStore } from "@/helpers/ipc/presets/presets-file-store";
-
-const toastError = vi.hoisted(() => vi.fn());
-vi.mock("@/components/feedback/Toast", () => ({ toastError }));
 
 const machine = { vendor: 1, machine: 4 };
 const preset = {
@@ -43,10 +48,30 @@ async function start(readResult: unknown) {
   return usePresetStore;
 }
 
+/** Opens the presets page with the real toaster, after the app has started. */
+async function openPresetsPage() {
+  const { PresetsPage } = await import("@/components/preset/PresetsPage");
+  const { Toaster } = await import("sonner");
+  render(
+    createElement(
+      Fragment,
+      null,
+      createElement(Toaster),
+      createElement(PresetsPage<{ rpm?: number }>, {
+        machine_identification: machine,
+        schemas: new Map([[1, z.object({ rpm: z.number() }).partial()]]),
+        schemaVersion: 1,
+        previewEntries: [],
+        applyPreset: vi.fn(),
+      }),
+    ),
+  );
+}
+
 beforeEach(() => {
+  cleanup();
   stored.clear();
   write.mockClear();
-  toastError.mockClear();
 });
 
 describe("loading presets", () => {
@@ -68,7 +93,6 @@ describe("loading presets", () => {
       latestPresetIds: [["1:4", 3]],
     });
     expect(localStorage.getItem("preset-storage")).toBe(legacy);
-    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("ignores localStorage once the file exists", async () => {
@@ -85,25 +109,28 @@ describe("loading presets", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("tells the user when the backup was loaded", async () => {
+  it("says on the presets page that the backup was loaded, once", async () => {
     const store = await start({
       status: "ok",
       source: "backup",
       content: fileContent([preset]),
     });
     expect(store.getState().presets).toHaveLength(1);
-    expect(toastError).toHaveBeenCalledWith(
-      "Presets loaded from backup",
-      expect.any(String),
-    );
+
+    await openPresetsPage();
+    expect(await screen.findByText("Presets loaded from backup")).toBeVisible();
+    expect(screen.queryByText("presets.json is invalid")).toBeNull();
+
+    cleanup();
+    await openPresetsPage();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByText("Presets loaded from backup")).toBeNull();
   });
 
-  it("tells the user where corrupt files were kept", async () => {
+  it("says on the presets page where corrupt files were kept", async () => {
     await start({ status: "missing", setAside: ["presets.json.corrupt-x"] });
-    expect(toastError).toHaveBeenCalledWith(
-      "Presets file was corrupt",
-      expect.stringContaining("presets.json.corrupt-x"),
-    );
+    await openPresetsPage();
+    expect(await screen.findByText(/presets\.json\.corrupt-x/)).toBeVisible();
   });
 });
 

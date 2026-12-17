@@ -163,6 +163,22 @@ function parseEntries(
   return { presets, latestPresetIds, quarantined };
 }
 
+/**
+ * Problems found while loading, as [title, message]. Presets load before the
+ * UI is mounted, when a toast would be dropped, so they are kept for the
+ * presets page to show.
+ */
+let startupNotices: [string, string][] = [];
+
+/** Shows every problem found while loading once. */
+export function showStartupNotices() {
+  const notices = startupNotices;
+  startupNotices = [];
+  for (const [title, message] of notices) {
+    toastError(title, message);
+  }
+}
+
 /** Presets saved before presets.json existed. */
 function readLegacyLocalStorage(): Omit<PresetStoreData, "hydrated"> | null {
   try {
@@ -174,10 +190,10 @@ function readLegacyLocalStorage(): Omit<PresetStoreData, "hydrated"> | null {
     return parseEntries(state.presets, state.latestPresetIds, []);
   } catch (e) {
     console.error("Could not read legacy presets from localStorage", e);
-    toastError(
+    startupNotices.push([
       "Old presets could not be loaded",
       "The presets saved by the previous version could not be read.",
-    );
+    ]);
     return null;
   }
 }
@@ -239,17 +255,17 @@ async function hydrate() {
       data = parseEntries(file.presets, file.latestPresetIds, file.quarantined);
       lastWrittenContent = result.content;
       if (result.source === "backup") {
-        toastError(
+        startupNotices.push([
           "Presets loaded from backup",
           "presets.json is missing or could not be read. The latest changes may be missing.",
-        );
+        ]);
       }
     } else if (result.status === "missing") {
       if (result.setAside.length > 0) {
-        toastError(
+        startupNotices.push([
           "Presets file was corrupt",
           `The presets could not be read. The files were kept as ${result.setAside.join(", ")}.`,
-        );
+        ]);
       }
       data = readLegacyLocalStorage();
       migrated = data !== null;
@@ -260,17 +276,17 @@ async function hydrate() {
     console.error("Loading presets failed", e);
     // Do not overwrite whatever is on disk with an empty store.
     writesBlocked = true;
-    toastError(
+    startupNotices.push([
       "Loading presets failed",
       "Presets could not be loaded. Changes will not be saved until the app is restarted.",
-    );
+    ]);
   }
 
   if (data !== null && data.quarantined.length > 0) {
-    toastError(
+    startupNotices.push([
       "Some presets are invalid",
       `${data.quarantined.length} preset(s) could not be loaded and were kept aside unchanged.`,
-    );
+    ]);
   }
 
   usePresetStore.setState({ ...(data ?? {}), hydrated: true });
@@ -296,14 +312,15 @@ export async function reloadPresets() {
     // "missing": keep what is in memory, it will be written on the next change.
     return;
   }
+  // Also true while running on the backup, which the user was already told.
+  if (result.content === lastWrittenContent) {
+    return;
+  }
   if (result.source === "backup") {
     toastError(
       "presets.json is invalid",
       "The file could not be read, so the change was not loaded.",
     );
-    return;
-  }
-  if (result.content === lastWrittenContent) {
     return;
   }
 
