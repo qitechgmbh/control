@@ -457,6 +457,12 @@ export function ChooseVersionPage() {
   );
 }
 
+const gitKindIcons = {
+  tag: "lu:Tag",
+  branch: "lu:GitBranch",
+  commit: "lu:GitCommitVertical",
+} as const;
+
 type GenerationButtonProps = {
   generation: NixOSGeneration;
   isLoading: boolean;
@@ -474,14 +480,21 @@ function GenerationButton({
     <div className="flex flex-row items-center gap-2 rounded-3xl border border-gray-200 bg-white p-4 shadow">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <Icon name="lu:History" />
+          <Icon
+            name={
+              generation.gitKind
+                ? gitKindIcons[generation.gitKind]
+                : "lu:History"
+            }
+          />
           <span className="flex-1 truncate">
-            Update {generation.id}
+            {generation.name}
             {generation.current && " (current)"}
           </span>
         </div>
         <span className="block truncate font-mono text-sm text-gray-700">
-          {generation.name}
+          Update {generation.id}
+          {generation.gitCommit && ` · ${generation.gitCommit.slice(0, 8)}`}
         </span>
         <span className="block font-mono text-sm text-gray-700">
           {generation.date ? new Date(generation.date).toLocaleString() : "N/A"}
@@ -560,13 +573,7 @@ export function UpdateButton({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <Icon
-            name={
-              kind === "tag"
-                ? "lu:Tag"
-                : kind === "branch"
-                  ? "lu:GitBranch"
-                  : "lu:GitCommitVertical"
-            }
+            name={gitKindIcons[kind]}
             className={isOlder ? "text-gray-400" : "setTags(targets?.tags);"}
           />
           <span className={`flex-1 truncate ${isOlder ? "text-gray-400" : ""}`}>
