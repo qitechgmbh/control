@@ -308,6 +308,21 @@ export async function reloadPresets() {
   }
 
   const result = await window.presetStorage.read();
+  if (
+    result.status === "missing" &&
+    result.setAside.length > 0 &&
+    !writesBlocked
+  ) {
+    // Both files became unreadable while running: save what is in memory again,
+    // otherwise it would be lost on the next start.
+    toastError(
+      "Presets file was corrupt",
+      `The current presets were saved again. The unreadable files were kept as ${result.setAside.join(", ")}.`,
+    );
+    lastWrittenContent = null;
+    scheduleWrite(usePresetStore.getState());
+    return;
+  }
   if (result.status !== "ok" || hasLocalChanges()) {
     // "missing": keep what is in memory, it will be written on the next change.
     return;

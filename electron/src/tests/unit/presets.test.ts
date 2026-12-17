@@ -41,7 +41,14 @@ vi.stubGlobal("localStorage", {
 async function start(readResult: unknown) {
   vi.resetModules();
   Object.assign(window, {
-    presetStorage: { read: async () => readResult, write, onChange: vi.fn() },
+    presetStorage: {
+      // Corrupt files are only set aside, and reported, by the first read.
+      read: vi
+        .fn(async () => ({ status: "missing", setAside: [] }) as unknown)
+        .mockResolvedValueOnce(readResult),
+      write,
+      onChange: vi.fn(),
+    },
   });
   const { usePresetStore } = await import("@/lib/preset/presetStore");
   await waitFor(() => expect(usePresetStore.getState().hydrated).toBe(true));
@@ -131,6 +138,23 @@ describe("loading presets", () => {
     await start({ status: "missing", setAside: ["presets.json.corrupt-x"] });
     await openPresetsPage();
     expect(await screen.findByText(/presets\.json\.corrupt-x/)).toBeVisible();
+  });
+
+  it("saves the presets again when both files break while running", async () => {
+    const content = fileContent([preset]);
+    const store = await start({ status: "ok", source: "main", content });
+    Object.assign(window.presetStorage, {
+      read: async () => ({ status: "missing", setAside: ["presets.json.x"] }),
+    });
+
+    await openPresetsPage();
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(writtenFile()).toMatchObject({ presets: [preset] });
+    expect(store.getState().presets).toHaveLength(1);
+    expect(
+      await screen.findByText(/saved again.*presets\.json\.x/),
+    ).toBeVisible();
   });
 });
 
