@@ -30,8 +30,8 @@ function setEnvironment(name: string, commit = COMMIT) {
   ].join("\n");
 }
 
-async function parseOne(files: GenerationFiles, overrides = {}) {
-  const json = JSON.stringify([entry(4, overrides)]);
+async function parseOne(files: GenerationFiles) {
+  const json = JSON.stringify([entry(4)]);
   return (await parseGenerations(json, async () => files))[0];
 }
 
@@ -83,12 +83,5 @@ describe("parseGenerations", () => {
     const generation = await parseOne(files);
     expect(generation.name).toBe(NIXOS_VERSION);
     expect(generation.gitKind).toBeUndefined();
-  });
-
-  it("keeps the kernel version unless it is unknown", async () => {
-    expect((await parseOne({})).kernelVersion).toBe("6.18.66");
-    expect(
-      (await parseOne({}, { kernelVersion: "Unknown" })).kernelVersion,
-    ).toBeUndefined();
   });
 });

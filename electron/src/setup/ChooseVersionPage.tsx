@@ -499,11 +499,6 @@ function GenerationButton({
         <span className="block font-mono text-sm text-gray-700">
           {generation.date ? new Date(generation.date).toLocaleString() : "N/A"}
         </span>
-        {generation.kernelVersion && (
-          <span className="font-mono text-sm text-gray-600">
-            Kernel: {generation.kernelVersion}
-          </span>
-        )}
         {generation.description && (
           <span className="text-sm text-gray-600">
             {generation.description}

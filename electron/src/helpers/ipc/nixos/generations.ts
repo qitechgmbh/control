@@ -6,7 +6,6 @@ type GenerationJson = {
   generation: number;
   date: string;
   nixosVersion: string;
-  kernelVersion: string;
   current: boolean;
 };
 
@@ -39,8 +38,6 @@ export async function parseGenerations(
         current: entry.current,
         date: entry.date,
         path,
-        kernelVersion:
-          entry.kernelVersion === "Unknown" ? undefined : entry.kernelVersion,
         ...(gitInfo ?? { name: entry.nixosVersion }),
       };
     }),
