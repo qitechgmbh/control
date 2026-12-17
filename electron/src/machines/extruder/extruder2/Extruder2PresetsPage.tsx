@@ -150,7 +150,7 @@ export function Extruder2PresetsPage() {
     pidPressureKd: s?.pid_settings.pressure.kd,
   });
 
-  const defaults = toPresetData(defaultState);
+  const defaults = defaultState ? toPresetData(defaultState) : undefined;
 
   const applyPreset = (preset: Preset<Extruder2>) => {
     setFrontHeatingTemperature(
@@ -185,7 +185,7 @@ export function Extruder2PresetsPage() {
   return (
     <PresetsPage
       machine_identification={extruder2.machine_identification}
-      currentState={toPresetData(state)}
+      currentState={state ? toPresetData(state) : undefined}
       schemas={schemas}
       schemaVersion={1}
       applyPreset={applyPreset}

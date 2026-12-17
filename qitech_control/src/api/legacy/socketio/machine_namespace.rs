@@ -53,7 +53,7 @@ impl MachineNamespaceManager {
                     measurements,
                     ..Default::default()
                 },
-                emitted_default_state: false,
+                default_state: None,
                 emit_state: false,
             },
         );
@@ -245,11 +245,13 @@ impl MachineNamespaceManager {
             // --- emit state event ---
             if entry.emit_state
                 && let Some(data) =
-                    (adapter.init_state_event)(&entry.instance, !entry.emitted_default_state)
+                    (adapter.init_state_event)(&entry.instance, entry.default_state.is_none())
             {
                 let event = SocketIOEvent::new("StateEvent", data);
+                if entry.default_state.is_none() {
+                    entry.default_state = Some(event.clone());
+                }
                 Self::broadcast(&mut entry.sockets, event);
-                entry.emitted_default_state = true;
                 entry.emit_state = false;
             }
 
@@ -287,9 +289,45 @@ impl MachineNamespaceManager {
 
         tracing::info!("Adding new machine namespace socket!");
 
+        // --- send the default and current state ---
+        Self::send_initial_state(&ident, entry, &socket);
+
         // --- store the socket ---
         entry.sockets.push(socket);
-        entry.emit_state = true;
+    }
+
+    /// Brings a newly connected socket up to date.
+    ///
+    /// The frontend drops its store (and the default state with it) when it
+    /// disconnects, so every socket needs the default state, not only the first
+    /// one. The frontend also takes a default state event as the current state,
+    /// so the current state is sent right after it; otherwise the UI would show
+    /// the defaults as live values until the next state event.
+    fn send_initial_state(
+        ident: &MachineInstanceIdentification,
+        entry: &mut Entry,
+        socket: &SocketRef,
+    ) {
+        let Some(default_state) = &entry.default_state else {
+            // nothing emitted yet: the next update sends the default state to all sockets
+            entry.emit_state = true;
+            return;
+        };
+
+        if let Err(e) = socket.emit("event", default_state) {
+            tracing::error!("Failed to send default state to {ident}: {e}");
+            return;
+        }
+
+        let Some(adapter) = adapter::get(ident.machine) else {
+            return;
+        };
+
+        if let Some(data) = (adapter.init_state_event)(&entry.instance, false)
+            && let Err(e) = socket.emit("event", &SocketIOEvent::new("StateEvent", data))
+        {
+            tracing::error!("Failed to send current state to {ident}: {e}");
+        }
     }
 
     fn broadcast(sockets: &mut Vec<SocketRef>, event: SocketIOEvent) {
@@ -313,7 +351,9 @@ impl MachineNamespaceManager {
 pub struct Entry {
     pub(crate) sockets: Vec<SocketRef>,
     pub(crate) instance: MachineInstance,
-    pub(crate) emitted_default_state: bool,
+    /// The first state event sent, replayed (followed by the current state) to
+    /// every socket that connects later. `None` until it was emitted.
+    pub(crate) default_state: Option<SocketIOEvent>,
     pub(crate) emit_state: bool,
 }
 

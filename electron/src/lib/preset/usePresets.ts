@@ -13,6 +13,7 @@ export type Presets<T> = {
   get: () => Preset<T>[];
   createFromCurrentState: (name: string) => Preset<T>;
   updateFromCurrentState: (preset: Preset<T>) => Preset<T>;
+  replaceData: (preset: Preset<T>, data: T | undefined) => void;
   remove: (preset: Preset<T>) => void;
   defaultPreset?: Preset<T>;
   isLatest: (preset: Preset<T>) => boolean;
@@ -114,8 +115,18 @@ export function usePresets<T>({
     return newPreset;
   };
 
+  // Writes repaired data (e.g. defaults filled in for properties the preset
+  // lacked) without touching lastModified, so the preset keeps its place.
+  const replaceData = (preset: Preset<T>, data: T | undefined) => {
+    if (preset.id === undefined || store.getById(preset.id) === undefined) {
+      return;
+    }
+
+    store.update({ ...preset, data });
+  };
+
   const getPresetsForMachine = (): Preset<T>[] =>
-    store.presets
+    [...store.presets]
       .sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime())
       .filter((preset) =>
         machineIdentificationEquals(
@@ -126,10 +137,22 @@ export function usePresets<T>({
       .map(parsePreset)
       .filter((p) => p !== undefined);
 
-  const getLatestPreset = (): Preset<T> | undefined => {
-    const latestPresetId = store.getLatestPresetId(machine_identification);
+  // Keeps the "Latest Machine Settings" preset in sync with the machine.
+  // Only writes when the data actually changed: `currentState` is a new object
+  // on every render, and writing on every render made it very likely that a
+  // write was in progress when the machine was switched off or rebooted.
+  const syncLatestPreset = () => {
+    // Nothing must be written before the stored presets are loaded, and an
+    // unknown machine state must never overwrite the last known one.
+    if (!store.hydrated || currentState === undefined) {
+      return;
+    }
 
-    if (latestPresetId === undefined) {
+    const latestPresetId = store.getLatestPresetId(machine_identification);
+    const latest =
+      latestPresetId === undefined ? undefined : store.getById(latestPresetId);
+
+    if (latest === undefined) {
       const preset = store.insert({
         id: undefined,
         name: "Latest Machine Settings",
@@ -138,22 +161,28 @@ export function usePresets<T>({
         schemaVersion,
         data: currentState,
       });
-
       store.setLatestPresetId(machine_identification, preset.id);
-      return parsePreset(preset);
+      return;
     }
 
-    const latestPersist = store.getById(latestPresetId!)!;
-    latestPersist.data = currentState;
-    latestPersist.lastModified = new Date();
-    store.update(latestPersist);
+    if (
+      latest.schemaVersion === schemaVersion &&
+      deepEquals(latest.data ?? {}, currentState as object)
+    ) {
+      return;
+    }
 
-    return parsePreset(latestPersist);
+    store.update({
+      ...latest,
+      schemaVersion,
+      data: currentState,
+      lastModified: new Date(),
+    });
   };
 
   useEffect(() => {
-    getLatestPreset();
-  }, [currentState]);
+    syncLatestPreset();
+  }, [currentState, store.hydrated]);
 
   const isLatest = (preset: Preset<T>) => {
     return preset.id === store.getLatestPresetId(machine_identification);
@@ -203,6 +232,7 @@ export function usePresets<T>({
     createFromCurrentState,
     remove: store.remove,
     updateFromCurrentState,
+    replaceData,
     defaultPreset,
     isLatest,
     isActive,
