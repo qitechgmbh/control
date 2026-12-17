@@ -59,10 +59,9 @@ export function Winder2SettingPage() {
     selectedMachine,
     isLoading,
     isDisabled,
+    isWinding,
+    isPullerRunning,
   } = useWinder2();
-
-  const isWinding = state?.mode_state?.mode === "Wind";
-  const isPullerRunning = isWinding || state?.mode_state?.mode === "Pull";
 
   const handleXlModeChange = (enabled: boolean) => {
     setWinder2XLMode(enabled);
@@ -376,7 +375,7 @@ export function Winder2SettingPage() {
           <Label label="Rotation Direction">
             <SelectionGroupBoolean
               value={state?.puller_state?.forward}
-              disabled={isDisabled || isWinding}
+              disabled={isDisabled || isPullerRunning}
               loading={isLoading}
               optionFalse={{
                 children: "Reverse",
@@ -388,9 +387,9 @@ export function Winder2SettingPage() {
               }}
               onChange={(value) => setPullerForward(value)}
             />
-            {isWinding && (
+            {isPullerRunning && (
               <span className="text-sm text-gray-500">
-                Locked while winding. Stop winding to change it.
+                Locked while the puller is running. Stop it to change direction.
               </span>
             )}
           </Label>

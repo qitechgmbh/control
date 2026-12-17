@@ -369,26 +369,22 @@ export function useWinder2() {
     );
   };
 
-  // The backend rejects every direction write while winding, even an unchanged
-  // one, which applying a preset always sends.
-  const isDirectionLocked = (
-    name: "Spool" | "Puller",
-    current: boolean | undefined,
-    requested: boolean,
-  ): boolean => {
-    if (stateOptimistic.value?.data.mode_state.mode !== "Wind") return false;
-    if (current !== requested) {
-      toastError(
-        `${name} Direction Not Changed`,
-        `The ${name.toLowerCase()} direction can't be changed while winding. Stop winding first.`,
-      );
-    }
-    return true;
-  };
+  const mode = stateOptimistic.value?.data.mode_state.mode;
+  const isWinding = mode === "Wind";
+  const isPullerRunning = mode === "Pull" || mode === "Wind";
 
   const setPullerForward = (forward: boolean) => {
-    const current = stateOptimistic.value?.data.puller_state.forward;
-    if (isDirectionLocked("Puller", current, forward)) return;
+    // The backend rejects every write to a locked setting, even an unchanged
+    // one, which applying a preset always sends.
+    if (isPullerRunning) {
+      if (stateOptimistic.value?.data.puller_state.forward !== forward) {
+        toastError(
+          "Puller Direction Not Changed",
+          "The puller direction can't be changed while the puller is running. Stop the puller first.",
+        );
+      }
+      return;
+    }
 
     updateStateOptimistically(
       (current) => {
@@ -408,10 +404,7 @@ export function useWinder2() {
     gearRatio: GearRatio,
     targetSpeed = stateOptimistic.value?.data.puller_state.target_speed ?? 0,
   ) => {
-    // The backend rejects every gear ratio write while the puller runs, even an
-    // unchanged one, which applying a preset always sends.
-    const mode = stateOptimistic.value?.data.mode_state.mode;
-    if (mode === "Pull" || mode === "Wind") {
+    if (isPullerRunning) {
       if (stateOptimistic.value?.data.puller_state.gear_ratio !== gearRatio) {
         toastError(
           "Gear Ratio Not Changed",
@@ -521,9 +514,18 @@ export function useWinder2() {
   };
 
   const setSpoolForward = (forward: boolean) => {
-    const current =
-      stateOptimistic.value?.data.spool_speed_controller_state.forward;
-    if (isDirectionLocked("Spool", current, forward)) return;
+    if (isWinding) {
+      if (
+        stateOptimistic.value?.data.spool_speed_controller_state.forward !==
+        forward
+      ) {
+        toastError(
+          "Spool Direction Not Changed",
+          "The spool direction can't be changed while winding. Stop winding first.",
+        );
+      }
+      return;
+    }
 
     updateStateOptimistically(
       (current) => {
@@ -767,6 +769,8 @@ export function useWinder2() {
     // Loading states
     isLoading,
     isDisabled,
+    isWinding,
+    isPullerRunning,
 
     // Action functions
     enableTraverseLaserpointer,

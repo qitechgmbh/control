@@ -146,7 +146,6 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
         self.mode.set(mode);
         self.spool.set_mode(mode.into());
         self.puller.set_mode(mode.into());
-        self.update_direction_locks(mode);
 
         if let Err(kind) = self.traverse.set_mode(mode.into()) {
             return Err(ActError {
@@ -156,18 +155,6 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
         }
 
         Ok(())
-    }
-
-    /// Reversing the spool or the puller while winding would unwind the filament or slacken it.
-    fn update_direction_locks(&mut self, mode: Mode) {
-        for direction in [&mut self.spool.direction, &mut self.puller.direction] {
-            match mode {
-                Mode::Wind => {
-                    direction.forbid_external_write("direction can not be changed while winding");
-                }
-                Mode::Standby | Mode::Hold | Mode::Pull => direction.allow_external_write(),
-            }
-        }
     }
 
     fn check_spool_automatic_action(&mut self) {
