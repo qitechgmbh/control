@@ -139,6 +139,19 @@ interface NixOSContext {
   deleteGeneration: (generationId: string) => Promise<void>;
   deleteAllOldGenerations: () => Promise<void>;
 }
+interface PresetStorageContext {
+  read: () => Promise<
+    | { status: "ok"; content: string; source: "main" | "backup" }
+    | { status: "missing"; setAside: string[] }
+    | { status: "error"; error: string }
+  >;
+  write: (
+    content: string,
+  ) => Promise<{ status: "ok" } | { status: "error"; error: string }>;
+  /** Called when presets.json changed on disk. Returns an unsubscribe. */
+  onChange: (callback: () => void) => () => void;
+}
+
 declare interface Window {
   themeMode: ThemeModeContext;
   electronWindow: ElectronWindow;
@@ -147,6 +160,7 @@ declare interface Window {
   troubleshoot: TroubleshootContext;
   nixos: NixOSContext;
   fileExport: FileExportContext;
+  presetStorage: PresetStorageContext;
 }
 
 // Module declarations for Vite imports

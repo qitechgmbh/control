@@ -285,10 +285,10 @@ export function Winder2PresetsPage() {
   return (
     <PresetsPage
       machine_identification={winder2.machine_identification}
-      currentState={toPresetData(state)}
+      currentState={state ? toPresetData(state) : undefined}
       schemas={schemas}
       schemaVersion={1}
-      defaultState={toPresetData(defaultState)}
+      defaultState={defaultState ? toPresetData(defaultState) : undefined}
       applyPreset={applyPreset}
       previewEntries={previewEntries}
     />
