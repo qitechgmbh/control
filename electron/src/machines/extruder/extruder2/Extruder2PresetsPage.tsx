@@ -88,7 +88,11 @@ const previewEntries: PresetPreviewEntries<Extruder2> = [
   {
     name: "Enable Pressure Limit",
     renderValue: (data: Extruder2) =>
-      data.pressureLimitEnabled ? "on" : "off",
+      data.pressureLimitEnabled === undefined
+        ? undefined
+        : data.pressureLimitEnabled
+          ? "on"
+          : "off",
   },
   previewSeparator,
   {
@@ -123,9 +127,7 @@ export function Extruder2PresetsPage() {
     setExtruderPressureLimit,
     setExtruderPressureLimitEnabled,
 
-    setPressurePidKd,
-    setPressurePidKi,
-    setPressurePidKp,
+    setPressurePid,
   } = useExtruder2();
 
   const toPresetData = (s?: typeof state): Extruder2 => ({
@@ -177,9 +179,11 @@ export function Extruder2PresetsPage() {
     setExtruderPressureLimit(preset?.data?.pressureLimit ?? 100.0);
     setExtruderPressureLimitEnabled(preset?.data?.pressureLimitEnabled ?? true);
 
-    setPressurePidKp(preset?.data?.pidPressureKp ?? 0.16);
-    setPressurePidKi(preset?.data?.pidPressureKi ?? 0.0);
-    setPressurePidKd(preset?.data?.pidPressureKd ?? 0.008);
+    setPressurePid({
+      kp: preset?.data?.pidPressureKp ?? 0.16,
+      ki: preset?.data?.pidPressureKi ?? 0.0,
+      kd: preset?.data?.pidPressureKd ?? 0.008,
+    });
   };
 
   return (
