@@ -139,9 +139,6 @@ impl From<ModbusRequest> for Vec<u8> {
     }
 }
 /// Computes Modbus CRC-16 using `crc` crate.
-///
-/// Exercised by the unit tests below; the framing path uses `crc` directly.
-#[allow(dead_code)]
 pub const fn modbus_crc16(data: &[u8]) -> u16 {
     let modbus: Crc<u16> = Crc::<u16>::new(&CRC_16_MODBUS);
     modbus.checksum(data)
@@ -159,6 +156,20 @@ fn extract_crc(raw_data: &[u8]) -> Result<u16, Error> {
     let crc = u16::from_le_bytes([low_byte, high_byte]);
     Ok(crc)
 }
+
+/// The exception code if `raw_data` is a complete exception response: slave id, function code with
+/// the top bit set, exception code and a valid CRC.
+fn exception_code(raw_data: &[u8]) -> Option<u8> {
+    let [_, function_code, code, crc_low, crc_high] = *raw_data else {
+        return None;
+    };
+
+    let is_exception = function_code & 0x80 != 0
+        && modbus_crc16(&raw_data[..3]) == u16::from_le_bytes([crc_low, crc_high]);
+
+    is_exception.then_some(code)
+}
+
 impl TryFrom<Vec<u8>> for ModbusResponse {
     type Error = anyhow::Error;
     fn try_from(value: Vec<u8>) -> Result<Self, Error> {
@@ -199,6 +210,22 @@ pub const fn calculate_modbus_rtu_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exception_code_needs_exception_bit_and_valid_crc() {
+        let frame = |function_code: u8| {
+            let mut frame = vec![0x01, function_code, 0x02];
+            frame.extend(modbus_crc16(&frame).to_le_bytes());
+            frame
+        };
+
+        assert_eq!(exception_code(&frame(0x83)), Some(2));
+        assert_eq!(exception_code(&frame(0x03)), None);
+
+        let mut corrupted = frame(0x83);
+        corrupted[2] = 0x03;
+        assert_eq!(exception_code(&corrupted), None);
+    }
 
     #[test]
     fn test_modbus_vec_to_response() {
