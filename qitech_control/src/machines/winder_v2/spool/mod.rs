@@ -108,7 +108,7 @@ impl Spool {
             match self.mode.get() {
                 Mode::Wind => self
                     .direction
-                    .forbid_external_write("direction can not be changed while winding"),
+                    .forbid_external_write("direction cannot be changed while winding"),
                 Mode::Standby | Mode::Hold => self.direction.allow_external_write(),
             }
         }

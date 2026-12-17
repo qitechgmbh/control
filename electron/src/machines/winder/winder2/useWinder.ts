@@ -20,8 +20,8 @@ import {
   spoolAutomaticActionModeSchema,
   gearRatioSchema,
   GearRatio,
-  getPullerMaxTargetSpeed,
 } from "./winder2Namespace";
+import { getPullerMaxTargetSpeed, isPullerRunningInMode } from "./pullerSpeed";
 import { useEffect, useMemo } from "react";
 import { produce } from "immer";
 import { useMachines } from "@/client/useMachines";
@@ -371,7 +371,7 @@ export function useWinder2() {
 
   const mode = stateOptimistic.value?.data.mode_state.mode;
   const isWinding = mode === "Wind";
-  const isPullerRunning = mode === "Pull" || mode === "Wind";
+  const isPullerRunning = isPullerRunningInMode(mode);
 
   const setPullerForward = (forward: boolean) => {
     // The backend rejects every write to a locked setting, even an unchanged
@@ -426,10 +426,12 @@ export function useWinder2() {
       },
       async () => {
         if (exceedsMax) {
-          await requestPullerSetTargetSpeed({
+          const res = await requestPullerSetTargetSpeed({
             machine_identification_unique: machineIdentification,
             data: { SetPullerTargetSpeed: maxTargetSpeed },
           });
+          // Don't switch the ratio with a target speed it can't reach.
+          if (!res.success) return;
         }
         await requestPullerSetGearRatio({
           machine_identification_unique: machineIdentification,

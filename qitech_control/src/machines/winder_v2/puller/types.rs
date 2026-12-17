@@ -47,3 +47,17 @@ pub enum SpeedControlAlgorithm {
     Direct,
     Adaptive,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Mode::Pull` locks the puller direction and gear ratio.
+    #[test]
+    fn puller_runs_in_pull_and_wind() {
+        assert_eq!(Mode::from(WinderMode::Standby), Mode::Standby);
+        assert_eq!(Mode::from(WinderMode::Hold), Mode::Hold);
+        assert_eq!(Mode::from(WinderMode::Pull), Mode::Pull);
+        assert_eq!(Mode::from(WinderMode::Wind), Mode::Pull);
+    }
+}

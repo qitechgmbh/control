@@ -111,11 +111,10 @@ impl Puller {
             // the motor speed by up to a factor of 10.
             match self.mode.get() {
                 Mode::Pull => {
-                    self.direction.forbid_external_write(
-                        "direction can not be changed while the puller runs",
-                    );
+                    self.direction
+                        .forbid_external_write("direction cannot be changed while the puller runs");
                     self.gear_ratio.forbid_external_write(
-                        "gear ratio can not be changed while the puller runs",
+                        "gear ratio cannot be changed while the puller runs",
                     );
                 }
                 Mode::Standby | Mode::Hold => {

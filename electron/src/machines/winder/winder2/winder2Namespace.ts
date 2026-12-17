@@ -44,34 +44,6 @@ export const gearRatioSchema = z.enum(["OneToOne", "OneToFive", "OneToTen"]);
 export type GearRatio = z.infer<typeof gearRatioSchema>;
 
 /**
- * Get the multiplier for a gear ratio
- */
-export function getGearRatioMultiplier(
-  gearRatio: GearRatio | undefined,
-): number {
-  switch (gearRatio) {
-    case "OneToOne":
-      return 1.0;
-    case "OneToFive":
-      return 5.0;
-    case "OneToTen":
-      return 10.0;
-    default:
-      return 1.0;
-  }
-}
-
-/** Maximum puller motor speed in m/min */
-const PULLER_MAX_MOTOR_SPEED = 50;
-
-/** Maximum line speed in m/min the puller can reach with a gear ratio */
-export function getPullerMaxTargetSpeed(
-  gearRatio: GearRatio | undefined,
-): number {
-  return PULLER_MAX_MOTOR_SPEED / getGearRatioMultiplier(gearRatio);
-}
-
-/**
  * Machine operation mode enum
  */
 export const modeSchema = z.enum(["Standby", "Hold", "Pull", "Wind"]);

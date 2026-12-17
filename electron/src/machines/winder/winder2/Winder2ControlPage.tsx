@@ -17,8 +17,8 @@ import {
   Mode,
   PullerRegulation,
   SpoolAutomaticActionMode,
-  getPullerMaxTargetSpeed,
 } from "./winder2Namespace";
+import { getPullerMaxTargetSpeed } from "./pullerSpeed";
 import { TensionArm } from "../TensionArm";
 import {
   roundDegreesToDecimals,

@@ -9,6 +9,7 @@ import {
   pullerStateSchema,
   spoolSpeedControllerStateSchema,
 } from "./winder2Namespace";
+import { getPresetPullerTargetSpeed } from "./pullerSpeed";
 import { z } from "zod";
 import {
   PresetPreviewEntries,
@@ -227,12 +228,15 @@ export function Winder2PresetsPage() {
         : presetRegulation,
     );
     setPullerForward(preset.data?.puller_state?.forward ?? true);
-    const presetTargetSpeed = preset.data?.puller_state?.target_speed ?? 1.0;
-    setPullerTargetSpeed(presetTargetSpeed);
-    setPullerGearRatio(
-      preset.data?.puller_state?.gear_ratio ?? "OneToOne",
-      presetTargetSpeed,
+    const presetGearRatio = preset.data?.puller_state?.gear_ratio ?? "OneToOne";
+    const targetSpeed = getPresetPullerTargetSpeed(
+      preset.data?.puller_state?.target_speed ?? 1.0,
+      presetGearRatio,
+      state?.puller_state?.gear_ratio,
+      state?.mode_state?.mode,
     );
+    setPullerTargetSpeed(targetSpeed);
+    setPullerGearRatio(presetGearRatio, targetSpeed);
     // setPullerTargetDiameter(preset.data?.puller_state?.target_diameter ?? 1.75);
 
     setSpoolRegulationMode(
