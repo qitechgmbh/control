@@ -38,7 +38,7 @@ pub struct Puller {
     device: Rc<RefCell<dyn StepperVelocityEL70x1Device>>,
 
     // --- config properties ---
-    direction: ConfigProperty<RotationDirection>,
+    pub(super) direction: ConfigProperty<RotationDirection>,
     gear_ratio: ConfigProperty<GearRatio>,
 
     // --- state properties ---
@@ -106,6 +106,15 @@ impl Puller {
             };
 
             self.device.borrow_mut().set_enabled(Self::PORT, enabled);
+
+            // The gear ratio scales the motor speed, so changing it on a running puller would
+            // change the line speed by up to a factor of 10.
+            match self.mode.get() {
+                Mode::Pull => self
+                    .gear_ratio
+                    .forbid_external_write("gear ratio can not be changed while the puller runs"),
+                Mode::Standby | Mode::Hold => self.gear_ratio.allow_external_write(),
+            }
         }
     }
 

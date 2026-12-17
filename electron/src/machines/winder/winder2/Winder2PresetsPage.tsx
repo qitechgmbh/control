@@ -227,8 +227,12 @@ export function Winder2PresetsPage() {
         : presetRegulation,
     );
     setPullerForward(preset.data?.puller_state?.forward ?? true);
-    setPullerTargetSpeed(preset.data?.puller_state?.target_speed ?? 1.0);
-    setPullerGearRatio(preset.data?.puller_state?.gear_ratio ?? "OneToOne");
+    const presetTargetSpeed = preset.data?.puller_state?.target_speed ?? 1.0;
+    setPullerTargetSpeed(presetTargetSpeed);
+    setPullerGearRatio(
+      preset.data?.puller_state?.gear_ratio ?? "OneToOne",
+      presetTargetSpeed,
+    );
     // setPullerTargetDiameter(preset.data?.puller_state?.target_diameter ?? 1.75);
 
     setSpoolRegulationMode(

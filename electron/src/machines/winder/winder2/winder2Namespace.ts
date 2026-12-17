@@ -61,6 +61,16 @@ export function getGearRatioMultiplier(
   }
 }
 
+/** Maximum puller motor speed in m/min */
+const PULLER_MAX_MOTOR_SPEED = 50;
+
+/** Maximum line speed in m/min the puller can reach with a gear ratio */
+export function getPullerMaxTargetSpeed(
+  gearRatio: GearRatio | undefined,
+): number {
+  return PULLER_MAX_MOTOR_SPEED / getGearRatioMultiplier(gearRatio);
+}
+
 /**
  * Machine operation mode enum
  */

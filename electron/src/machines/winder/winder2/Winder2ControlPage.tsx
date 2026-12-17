@@ -17,7 +17,7 @@ import {
   Mode,
   PullerRegulation,
   SpoolAutomaticActionMode,
-  getGearRatioMultiplier,
+  getPullerMaxTargetSpeed,
 } from "./winder2Namespace";
 import { TensionArm } from "../TensionArm";
 import {
@@ -68,11 +68,9 @@ export function Winder2ControlPage() {
   } = useWinder2();
 
   // Calculate max speed based on gear ratio
-  const gearRatioMultiplier = getGearRatioMultiplier(
+  const maxTargetSpeed = getPullerMaxTargetSpeed(
     state?.puller_state?.gear_ratio,
   );
-  const maxMotorSpeed = 50; // Maximum motor speed in m/min
-  const maxTargetSpeed = maxMotorSpeed / gearRatioMultiplier;
 
   const handleResetProgress = () => {
     // Check if the machine is currently in Wind mode
