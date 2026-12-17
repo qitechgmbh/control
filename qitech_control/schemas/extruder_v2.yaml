@@ -94,6 +94,10 @@ state:
     output_frequency_detection: !boolean
     abc_fault: !boolean
     fault_occurence: !boolean
+    fault_code: !?integer
+    motor_thermal_warning: !boolean
+    inverter_thermal_warning: !boolean
+    motor_current_limit: !?ampere
 
 measurements:
   motor:
@@ -102,6 +106,8 @@ measurements:
     voltage: !volt
     current: !ampere
     power: !watt
+    thermal_load: !percentage
+    inverter_thermal_load: !percentage
 
   pressure:
     value: !bar
