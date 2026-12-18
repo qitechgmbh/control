@@ -1,5 +1,6 @@
 import { ipcMain } from "electron";
 import { spawn } from "child_process";
+import { readFile } from "fs/promises";
 import {
   NIXOS_LIST_GENERATIONS,
   NIXOS_SET_GENERATION,
@@ -8,6 +9,7 @@ import {
   NIXOS_IS_AVAILABLE,
 } from "./nixos-channels";
 import { NixOSGeneration } from "./nixos-context";
+import { GenerationFiles, parseGenerations } from "./generations";
 
 export function addNixOSEventListeners() {
   ipcMain.handle(NIXOS_IS_AVAILABLE, () => {
@@ -60,7 +62,11 @@ export function addNixOSEventListeners() {
 async function listNixOSGenerations(): Promise<NixOSGeneration[]> {
   return new Promise((resolve, reject) => {
     // List all generations using nixos-rebuild
-    const process = spawn("sudo", ["nixos-rebuild", "list-generations"]);
+    const process = spawn("sudo", [
+      "nixos-rebuild",
+      "list-generations",
+      "--json",
+    ]);
 
     let stdout = "";
     let stderr = "";
@@ -75,8 +81,7 @@ async function listNixOSGenerations(): Promise<NixOSGeneration[]> {
 
     process.on("close", (code) => {
       if (code === 0) {
-        const generations = parseNixOSGenerations(stdout);
-        resolve(generations);
+        parseGenerations(stdout, readGenerationFiles).then(resolve, reject);
       } else {
         reject(new Error(stderr || `Process exited with code ${code}`));
       }
@@ -84,6 +89,16 @@ async function listNixOSGenerations(): Promise<NixOSGeneration[]> {
 
     process.on("error", reject);
   });
+}
+
+async function readGenerationFiles(path: string): Promise<GenerationFiles> {
+  const read = (file: string) =>
+    readFile(`${path}/${file}`, "utf8").catch(() => undefined);
+  const [setEnvironment, label] = await Promise.all([
+    read("etc/set-environment"),
+    read("nixos-version"),
+  ]);
+  return { setEnvironment, label };
 }
 
 async function setNixOSGeneration(generationId: string): Promise<void> {
@@ -187,76 +202,4 @@ async function deleteAllOldNixOSGeneration(): Promise<void> {
 
     process.on("error", reject);
   });
-}
-
-function parseNixOSGenerations(output: string): NixOSGeneration[] {
-  const lines = output.trim().split("\n");
-  const generations: NixOSGeneration[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Skip the first line (header) and empty lines
-    if (i === 0 || !line.trim()) {
-      continue;
-    }
-
-    // Also skip any line that looks like a header
-    if (
-      line.includes("Generation") &&
-      (line.includes("Build date") ||
-        line.includes("NixOS version") ||
-        line.includes("Configuration"))
-    ) {
-      continue;
-    }
-
-    // Parse lines from nixos-rebuild list-generations:
-    // Format: "ID [current] DATE TIME NIXOS_VERSION [CONFIGURATION] [REVISION] [SPECIALISATION] KERNEL"
-    // Example: "62 current 2025-06-10 08:51:35 fix.33_c744e1481fdc0bf25821bd0ee0ae8278f155                            6.14.8"
-
-    // Split the line into parts and extract information
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 4) continue;
-
-    const id = parts[0];
-
-    // Skip if first part is not a number (could be header remnant)
-    if (!/^\d+$/.test(id)) continue;
-
-    let currentIndex = 1;
-    let isCurrent = false;
-
-    // Check if "current" is present
-    if (parts[1] === "current") {
-      isCurrent = true;
-      currentIndex = 2;
-    }
-
-    // Extract date and time (should be at currentIndex and currentIndex+1)
-    const date = parts[currentIndex];
-    const time = parts[currentIndex + 1];
-    const dateTime = `${date} ${time}`;
-
-    // The next part should be the NixOS version/name
-    const nixosVersion = parts[currentIndex + 2] || `Generation ${id}`;
-
-    // The last part (if it looks like a kernel version) is the kernel
-    const lastPart = parts[parts.length - 1];
-    const kernelVersion =
-      lastPart && /^\d+\.\d+(\.\d+)?/.test(lastPart) ? lastPart : undefined;
-
-    generations.push({
-      id,
-      name: nixosVersion,
-      version: nixosVersion,
-      current: isCurrent,
-      date: dateTime,
-      path: `/nix/var/nix/profiles/system-${id}-link`,
-      kernelVersion,
-    });
-  }
-
-  // Sort by generation ID (numeric) in descending order to show newest first
-  return generations.sort((a, b) => parseInt(b.id) - parseInt(a.id));
 }

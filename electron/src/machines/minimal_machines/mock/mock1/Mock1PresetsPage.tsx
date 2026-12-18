@@ -60,12 +60,12 @@ export function Mock1PresetsPage() {
   return (
     <PresetsPage
       machine_identification={mock1.machine_identification}
-      currentState={toPresetData(state)}
+      currentState={state ? toPresetData(state) : undefined}
       schemas={schemas}
       schemaVersion={1}
       applyPreset={applyPreset}
       previewEntries={previewEntries}
-      defaultState={toPresetData(defaultState)}
+      defaultState={defaultState ? toPresetData(defaultState) : undefined}
     />
   );
 }

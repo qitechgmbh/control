@@ -1,18 +1,28 @@
 import { ControlCard } from "@/control/ControlCard";
-import { Page } from "@/components/Page";
-import React from "react";
+import { Page } from "@/components/layout/Page";
+import React, { useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { ControlGrid } from "@/control/ControlGrid";
 import {
   SelectionGroup,
   SelectionGroupBoolean,
 } from "@/control/SelectionGroup";
 import { HeatingZone } from "../HeatingZone";
+import { MinExtrusionTemperatureDialog } from "../MinExtrusionTemperatureDialog";
+import {
+  ColdZone,
+  ExtrusionZone,
+  getColdZones,
+  isBelowTarget,
+} from "../minExtrusionTemperature";
 import { Label } from "@/control/Label";
 import { EditValue } from "@/control/EditValue";
 import { roundToDecimals } from "@/lib/decimal";
 import { useExtruder3 } from "./useExtruder";
 import { TimeSeriesValueNumeric } from "@/control/TimeSeriesValue";
 import { StatusBadge } from "@/control/StatusBadge";
+import { extruder3Route } from "@/routes/routes";
+import { Mode } from "./extruder3Namespace";
 
 export function Extruder3ControlPage() {
   const {
@@ -47,35 +57,54 @@ export function Extruder3ControlPage() {
     isDisabled,
   } = useExtruder3();
 
-  function isZoneReadyForExtrusion(
-    temperature: number,
-    targetTemperature: number,
-  ) {
-    // if temperature is 90% of the target temperature, then we are ready for extrusion
-    return temperature >= 0.9 * targetTemperature && targetTemperature > 0.0;
-  }
+  const navigate = useNavigate();
+  const { serial } = extruder3Route.useParams();
+  const [coldZones, setColdZones] = useState<ColdZone[] | null>(null);
 
-  const allZonesReadyForExtrude = () => {
-    const frontReady = isZoneReadyForExtrusion(
-      frontTemperature.current?.value ?? 0,
-      state?.heating_states.front.target_temperature ?? 1,
-    );
-    const middleReady = isZoneReadyForExtrusion(
-      middleTemperature.current?.value ?? 0,
-      state?.heating_states.middle.target_temperature ?? 1,
-    );
-    const backReady = isZoneReadyForExtrusion(
-      backTemperature.current?.value ?? 0,
-      state?.heating_states.back.target_temperature ?? 1,
-    );
-    const nozzleReady =
-      !state?.extruder_settings_state.nozzle_temperature_target_enabled ||
-      isZoneReadyForExtrusion(
-        nozzleTemperature.current?.value ?? 0,
-        state?.heating_states.nozzle.target_temperature ?? 1,
-      );
+  const settings = state?.extruder_settings_state;
+  const minTemperature = settings?.min_extrusion_temperature ?? 0;
 
-    return frontReady && middleReady && backReady && nozzleReady;
+  const heating = state?.heating_states;
+  const zones: ExtrusionZone[] = [
+    {
+      title: "Front",
+      heatingState: heating?.front,
+      temperature: frontTemperature,
+    },
+    {
+      title: "Middle",
+      heatingState: heating?.middle,
+      temperature: middleTemperature,
+    },
+    {
+      title: "Back",
+      heatingState: heating?.back,
+      temperature: backTemperature,
+    },
+    ...(settings?.nozzle_temperature_target_enabled
+      ? [
+          {
+            title: "Nozzle",
+            heatingState: heating?.nozzle,
+            temperature: nozzleTemperature,
+          },
+        ]
+      : []),
+  ];
+
+  const isExtruding = state?.mode_state.mode === "Extrude";
+  const blockingZones = isExtruding ? [] : getColdZones(zones, minTemperature);
+  // Below the minimum, the dialog explains why extruding is not possible at all
+  const needsConfirmation =
+    !isExtruding && blockingZones.length === 0 && isBelowTarget(zones);
+
+  const changeMode = (mode: Mode) => {
+    if (mode === "Extrude" && blockingZones.length > 0) {
+      setColdZones(blockingZones);
+      return;
+    }
+
+    setExtruderMode(mode);
   };
 
   return (
@@ -226,12 +255,12 @@ export function Extruder3ControlPage() {
                 icon: "lu:ArrowBigLeftDash",
                 isActiveClassName: "bg-green-600",
                 className: "h-full",
-                confirmation: allZonesReadyForExtrude()
-                  ? undefined
-                  : "Temperature is too low. Are you sure you want to extrude?",
+                confirmation: needsConfirmation
+                  ? "Temperature is below the target. Are you sure you want to extrude?"
+                  : undefined,
               },
             }}
-            onChange={setExtruderMode}
+            onChange={changeMode}
             disabled={isDisabled}
             loading={isLoading}
           />
@@ -264,6 +293,17 @@ export function Extruder3ControlPage() {
           />
         </ControlCard>
       </ControlGrid>
+      <MinExtrusionTemperatureDialog
+        coldZones={coldZones}
+        minTemperature={minTemperature}
+        onClose={() => setColdZones(null)}
+        onOpenSettings={() =>
+          navigate({
+            to: "/_sidebar/machines/extruder3/$serial/settings",
+            params: { serial },
+          })
+        }
+      />
     </Page>
   );
 }
