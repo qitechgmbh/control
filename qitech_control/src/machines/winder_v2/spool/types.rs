@@ -27,3 +27,17 @@ pub enum SpeedControlAlgorithm {
     Adaptive,
     MinMax,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Mode::Wind` locks the spool direction.
+    #[test]
+    fn spool_winds_only_in_wind() {
+        assert_eq!(Mode::from(WinderMode::Standby), Mode::Standby);
+        assert_eq!(Mode::from(WinderMode::Hold), Mode::Hold);
+        assert_eq!(Mode::from(WinderMode::Pull), Mode::Hold);
+        assert_eq!(Mode::from(WinderMode::Wind), Mode::Wind);
+    }
+}

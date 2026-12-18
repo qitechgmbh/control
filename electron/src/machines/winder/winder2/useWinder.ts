@@ -21,6 +21,7 @@ import {
   gearRatioSchema,
   GearRatio,
 } from "./winder2Namespace";
+import { getPullerMaxTargetSpeed, isPullerRunningInMode } from "./pullerSpeed";
 import { useEffect, useMemo } from "react";
 import { produce } from "immer";
 import { useMachines } from "@/client/useMachines";
@@ -368,7 +369,23 @@ export function useWinder2() {
     );
   };
 
+  const mode = stateOptimistic.value?.data.mode_state.mode;
+  const isWinding = mode === "Wind";
+  const isPullerRunning = isPullerRunningInMode(mode);
+
   const setPullerForward = (forward: boolean) => {
+    // The backend rejects every write to a locked setting, even an unchanged
+    // one, which applying a preset always sends.
+    if (isPullerRunning) {
+      if (stateOptimistic.value?.data.puller_state.forward !== forward) {
+        toastError(
+          "Puller Direction Not Changed",
+          "The puller direction can't be changed while the puller is running. Stop the puller first.",
+        );
+      }
+      return;
+    }
+
     updateStateOptimistically(
       (current) => {
         current.data.puller_state.forward = forward;
@@ -381,20 +398,41 @@ export function useWinder2() {
     );
   };
 
-  const setPullerGearRatio = (gearRatio: GearRatio) => {
+  // `targetSpeed` is the speed the new ratio will run with. Presets pass their
+  // own, because the current state doesn't contain it yet.
+  const setPullerGearRatio = (
+    gearRatio: GearRatio,
+    targetSpeed = stateOptimistic.value?.data.puller_state.target_speed ?? 0,
+  ) => {
+    if (isPullerRunning) {
+      if (stateOptimistic.value?.data.puller_state.gear_ratio !== gearRatio) {
+        toastError(
+          "Gear Ratio Not Changed",
+          "The gear ratio can't be changed while the puller is running. Stop the puller first.",
+        );
+      }
+      return;
+    }
+
+    const maxTargetSpeed = getPullerMaxTargetSpeed(gearRatio);
+    const exceedsMax = targetSpeed > maxTargetSpeed;
+
     updateStateOptimistically(
       (current) => {
         current.data.puller_state.gear_ratio = gearRatio;
-        // Reset target speed to 0 to prevent sudden speed changes
-        current.data.puller_state.target_speed = 0;
+        if (exceedsMax) {
+          current.data.puller_state.target_speed = maxTargetSpeed;
+        }
       },
       async () => {
-        // First set the target speed to 0
-        await requestPullerSetTargetSpeed({
-          machine_identification_unique: machineIdentification,
-          data: { SetPullerTargetSpeed: 0 },
-        });
-        // Then set the gear ratio
+        if (exceedsMax) {
+          const res = await requestPullerSetTargetSpeed({
+            machine_identification_unique: machineIdentification,
+            data: { SetPullerTargetSpeed: maxTargetSpeed },
+          });
+          // Don't switch the ratio with a target speed it can't reach.
+          if (!res.success) return;
+        }
         await requestPullerSetGearRatio({
           machine_identification_unique: machineIdentification,
           data: { SetPullerGearRatio: gearRatio },
@@ -478,6 +516,19 @@ export function useWinder2() {
   };
 
   const setSpoolForward = (forward: boolean) => {
+    if (isWinding) {
+      if (
+        stateOptimistic.value?.data.spool_speed_controller_state.forward !==
+        forward
+      ) {
+        toastError(
+          "Spool Direction Not Changed",
+          "The spool direction can't be changed while winding. Stop winding first.",
+        );
+      }
+      return;
+    }
+
     updateStateOptimistically(
       (current) => {
         current.data.spool_speed_controller_state.forward = forward;
@@ -720,6 +771,8 @@ export function useWinder2() {
     // Loading states
     isLoading,
     isDisabled,
+    isWinding,
+    isPullerRunning,
 
     // Action functions
     enableTraverseLaserpointer,
