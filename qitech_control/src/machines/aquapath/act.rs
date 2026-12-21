@@ -10,6 +10,8 @@ impl<const LEFT_HEATED: bool> Machine for Aquapath<LEFT_HEATED> {
     fn act(&mut self, _: Duration) -> ActResult {
         let now = Instant::now();
 
+        self.enforce_ethercat_op_safety()?;
+
         for reservoir in self.reservoirs_mut() {
             reservoir.update(now);
         }

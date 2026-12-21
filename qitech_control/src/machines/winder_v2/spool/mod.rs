@@ -6,6 +6,7 @@ use qitech_control_core::converters::angular_step_converter::AngularStepConverte
 use qitech_framework::machine::BuildContext;
 use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::ConfigProperty;
+use qitech_framework::machine::EtherCATOperational;
 use qitech_framework::machine::Measurement;
 use qitech_framework::machine::StateProperty;
 use qitech_lib::ethercat_hal::io::stepper_velocity_el70x1::StepperVelocityEL70x1Device;
@@ -37,6 +38,7 @@ pub(super) use speed_algorithm_min_max::SpeedAlgorithmMinMax;
 pub struct Spool {
     // --- hardware ---
     pub(crate) device: Rc<RefCell<dyn StepperVelocityEL70x1Device>>,
+    ethercat_all_op: EtherCATOperational,
 
     // --- config ---
     pub(crate) direction: ConfigProperty<RotationDirection>,
@@ -77,6 +79,7 @@ impl Spool {
 
         Ok(Self {
             device,
+            ethercat_all_op: ctx.ethercat_all_op(),
             direction: ctx.config::<RotationDirection>("spool.direction").build()?,
             mode: ctx.state::<Mode>("spool.mode").build()?,
             velocity: ctx
@@ -99,17 +102,49 @@ impl Spool {
                 Mode::Wind => (true, true),
             };
 
+            tracing::info!(?mode, dev_enabled, sc_enabled, "Winder spool mode changed");
             self.device
                 .borrow_mut()
                 .set_enabled(Self::PORT, dev_enabled);
             self.speed_controller.set_enalbed(sc_enabled);
+            if !dev_enabled {
+                self.halt_velocity("standby");
+            }
         }
     }
 
+    pub(super) fn halt_for_sensor_fault(&mut self) {
+        self.halt_velocity("tension arm fault");
+    }
+
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
+        if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
+            return;
+        }
         self.speed_controller.update(dt, puller, tension_arm);
         self.update_progress(dt, puller);
         self.sync();
+    }
+
+    fn halt_velocity(&mut self, reason: &'static str) {
+        self.speed_controller.reset_ramp();
+        self.velocity.set(AngularVelocity::ZERO);
+        if let Err(err) = self.device.borrow_mut().set_speed(Self::PORT, 0.0) {
+            tracing::warn!(?err, reason, "Failed to zero spool velocity");
+        }
+    }
+
+    fn is_drive_ready(&self) -> bool {
+        if !self.ethercat_all_op.get() {
+            return false;
+        }
+        self.device.borrow().get_input(Self::PORT).map_or_else(
+            |err| {
+                tracing::trace!(?err, "Spool drive status input unavailable");
+                false
+            },
+            |input| input.ready && !input.error,
+        )
     }
 
     fn update_progress(&mut self, dt: Duration, puller: &Puller) {

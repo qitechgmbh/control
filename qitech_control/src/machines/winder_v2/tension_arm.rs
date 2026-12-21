@@ -104,10 +104,17 @@ impl TensionArm {
             .analog_input_range()
             .ok_or_else(|| ActErrorKind::Custom("No input range supplied".to_string()))?;
 
-        let value = analog_input
+        let raw_input = analog_input
             .get_analog_input(0)
-            .map_err(|e| ActErrorKind::Custom(e.to_string()))?
-            .get_physical(&range);
+            .map_err(|e| ActErrorKind::Custom(e.to_string()))?;
+
+        if raw_input.wiring_error {
+            return Err(ActErrorKind::Custom(
+                "Tension arm analog input wiring error".to_string(),
+            ));
+        }
+
+        let value = raw_input.get_physical(&range);
 
         match value {
             AnalogInputValue::Potential(v) => Ok(v.get::<volt>()),

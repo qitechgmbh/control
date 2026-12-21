@@ -4,8 +4,10 @@ use qitech_framework::EnumProperty;
 use qitech_framework::MachineIdentification;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
+use qitech_framework::machine::EtherCATOperational;
 use qitech_framework::machine::EventEmitter;
 use qitech_framework::machine::MachineDescriptor;
+use qitech_framework::machine::OperationCapability;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::units::ThermodynamicTemperature;
 use qitech_framework::units::thermodynamic_temperature::degree_celsius;
@@ -51,6 +53,7 @@ pub struct Aquapath<const LEFT_HEATED: bool> {
     left: Reservoir,
     right: Reservoir,
     notice_event_emitter: EventEmitter<NoticeEvent>,
+    ethercat_all_op: EtherCATOperational,
 }
 
 impl MachineDescriptor for AquapathDualHeated {
@@ -85,6 +88,35 @@ impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
         [&mut self.left, &mut self.right]
+    }
+
+    fn require_ethercat_op(&self) -> OperationCapability {
+        if !self.ethercat_all_op.get() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
+        }
+        OperationCapability::Allowed
+    }
+
+    fn enforce_ethercat_op_safety(&mut self) -> ActResult {
+        if self.ethercat_all_op.get() {
+            return Ok(());
+        }
+
+        if self.mode == AquapathV1Mode::Auto {
+            tracing::warn!("EtherCAT subdevice left OP while in Auto mode; switching to Standby");
+            return self.switch_to_standby();
+        }
+
+        if self.left.is_pump_requested() || self.right.is_pump_requested() {
+            tracing::warn!(
+                "EtherCAT subdevice left OP while manual pump requested; stopping pumps"
+            );
+            for reservoir in self.reservoirs_mut() {
+                reservoir.set_should_pump(false);
+            }
+        }
+
+        Ok(())
     }
 
     fn switch_to_standby(&mut self) -> ActResult {

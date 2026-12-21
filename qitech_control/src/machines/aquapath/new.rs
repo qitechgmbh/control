@@ -112,15 +112,18 @@ impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
             .execute(Self::switch_to_standby)
             .build()?;
         ctx.command("state.set_auto")
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::switch_to_auto)
             .build()?;
         ctx.command("pump.start_left_pump")
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::cmd_start_pump::<Left>)
             .build()?;
         ctx.command("pump.stop_left_pump")
             .execute(Self::cmd_stop_pump::<Left>)
             .build()?;
         ctx.command("pump.start_right_pump")
+            .can_execute(Self::require_ethercat_op)
             .execute(Self::cmd_start_pump::<Right>)
             .build()?;
         ctx.command("pump.stop_right_pump")
@@ -186,6 +189,7 @@ impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
                 .default(22.0)
                 .build()?,
             notice_event_emitter: ctx.event("notice_event").build()?,
+            ethercat_all_op: ctx.ethercat_all_op(),
             left: Reservoir::build_left::<LEFT_HEATED>(ctx, left_controller)?,
             right: Reservoir::build_right::<LEFT_HEATED>(ctx, right_controller)?,
         })
