@@ -46,21 +46,36 @@ const NIC_STATS_HISTORY_MAX_LINES = "100";
 const PREV_BOOT_BACKEND_LINES = "1000";
 const PREV_BOOT_KERNEL_LINES = "500";
 
+const URL_CREDENTIALS_RE =
+  /:\/\/(?:[^\s/@:"'<>]*:(?!\d+(?:[/?#]|$))[^\s"'<>]{0,256}@|[^/@\s]*@)/g;
+const SENSITIVE_BEARER_RE = /\b(Bearer)\s+\S+/gi;
+const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_|github_pat_)\w{16,255}/g;
+const AUTHORIZATION_RE =
+  /(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Basic|Bearer|Token)\s+)?)[^\s"'\\]+/gi;
+
+const KEY_CHARS = "[\\w.-]{0,128}";
 const SENSITIVE_KEY_PATTERN =
-  "(?:[A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|SIGNING_KEY|SSH_KEY|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+_)?PASS(?:_[A-Za-z0-9_.-]+)?|[A-Za-z0-9_.-]+_KEY)";
+  `(?<![\\w.-])(?:${KEY_CHARS}(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(?:API|PRIVATE|ACCESS|AUTH|SIGNING|SSH)[_-]?KEY)${KEY_CHARS}` +
+  `|${KEY_CHARS}AUTH\\d?(?:[_.-]${KEY_CHARS})?` +
+  `|(?:${KEY_CHARS}[_.-])?(?:PASS|PSK)(?:[_.-]${KEY_CHARS})?` +
+  `|${KEY_CHARS}_KEY)`;
+const SENSITIVE_VALUE_PATTERN = `(?:(?:\\w{1,32}\\(){0,2}"(?:[^"\\\\]|\\\\.)*"?|\\\\"[^"]*"?|'[^']*'?|[^"'\\s]*)`;
 const SENSITIVE_LINE_RE = new RegExp(
   `^(\\s*${SENSITIVE_KEY_PATTERN})=.*$`,
   "i",
 );
 const SENSITIVE_QUOTED_PAIR_RE = new RegExp(
-  `(")(${SENSITIVE_KEY_PATTERN})=[^"]*(")`,
+  `("${SENSITIVE_KEY_PATTERN}=)[^"]*"`,
   "gi",
 );
 const SENSITIVE_INLINE_PAIR_RE = new RegExp(
-  `(\\b${SENSITIVE_KEY_PATTERN})=("[^"]*"|'[^']*'|[^"'\\s]*)`,
+  `(${SENSITIVE_KEY_PATTERN}(?:=|[ \\t]{1,8}=[ \\t]{1,8}(?=\\S)|(?:\\\\?["'])?\\s*:(?!:)\\s*(?=[^\\s[{])))${SENSITIVE_VALUE_PATTERN}`,
   "gi",
 );
-const SENSITIVE_BEARER_RE = /\b(Bearer)\s+\S+/gi;
+const SENSITIVE_CLI_OPTION_RE = new RegExp(
+  `((?=--)${SENSITIVE_KEY_PATTERN}\\s+)(?!--)${SENSITIVE_VALUE_PATTERN}`,
+  "gi",
+);
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -85,7 +100,7 @@ export function formatDiagnosticFilename(now: Date = new Date()): string {
 
 export function sanitizeGitUrl(url?: string): string | undefined {
   if (!url) return url;
-  return url.replace(/:\/\/[^/@\s]*@/, "://");
+  return url.replace(URL_CREDENTIALS_RE, "://");
 }
 
 export function sanitizeSensitiveText(text: string): string {
@@ -93,14 +108,17 @@ export function sanitizeSensitiveText(text: string): string {
     .split(/\r?\n/)
     .map((line) => {
       const sanitizedUrl = line
-        .replace(/:\/\/[^/@\s]*@/g, "://")
-        .replace(SENSITIVE_BEARER_RE, "$1 <REDACTED>");
+        .replace(URL_CREDENTIALS_RE, "://")
+        .replace(GITHUB_TOKEN_RE, "<REDACTED>")
+        .replace(SENSITIVE_BEARER_RE, "$1 <REDACTED>")
+        .replace(AUTHORIZATION_RE, "$1<REDACTED>");
       if (SENSITIVE_LINE_RE.test(sanitizedUrl)) {
         return sanitizedUrl.replace(SENSITIVE_LINE_RE, "$1=<REDACTED>");
       }
       return sanitizedUrl
-        .replace(SENSITIVE_QUOTED_PAIR_RE, "$1$2=<REDACTED>$3")
-        .replace(SENSITIVE_INLINE_PAIR_RE, "$1=<REDACTED>");
+        .replace(SENSITIVE_QUOTED_PAIR_RE, '$1<REDACTED>"')
+        .replace(SENSITIVE_INLINE_PAIR_RE, "$1<REDACTED>")
+        .replace(SENSITIVE_CLI_OPTION_RE, "$1<REDACTED>");
     })
     .join("\n");
 }
@@ -622,7 +640,14 @@ export async function collectDiagnosticBundle(
 
   const kernelLogs = await runJournalctlWithFallback(
     runCommand,
-    ["-k", "-n", JOURNAL_MAX_LINES, "--no-pager", "-o", "short-iso-precise"],
+    [
+      "_TRANSPORT=kernel",
+      "-n",
+      JOURNAL_MAX_LINES,
+      "--no-pager",
+      "-o",
+      "short-iso-precise",
+    ],
     {
       timeoutMs: JOURNAL_TIMEOUT_MS,
       maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
@@ -630,7 +655,7 @@ export async function collectDiagnosticBundle(
   );
   sections.push(
     formatSection(
-      `SECTION 4: KERNEL LOGS ACROSS BOOTS (journalctl -k -n ${JOURNAL_MAX_LINES})`,
+      `SECTION 4: KERNEL LOGS ACROSS BOOTS (journalctl _TRANSPORT=kernel -n ${JOURNAL_MAX_LINES})`,
       sanitizeSensitiveText(kernelLogs),
     ),
   );

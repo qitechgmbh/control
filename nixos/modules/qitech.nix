@@ -11,8 +11,8 @@ with lib;
 let
   cfg = config.services.qitech;
 
-  # Pure-bash sysfs reader (zero forks, zero ethtool ioctls) so periodic snapshots
-  # never contend with the EtherCAT NIC driver or realtime loop.
+  # Pure-bash sysfs reader without forks. Reading speed/duplex and the statistics still
+  # takes kernel locks and queries the NIC driver, including the EtherCAT NIC.
   nicStatsScript = pkgs.writeShellScript "qitech-log-nic-stats" ''
     read_val() {
       local out="$1" path="$2" v=""
@@ -136,9 +136,6 @@ in
       # up the machines.
       after = [ "network.target" ];
 
-      # Keep retrying a failed bring-up; the default start limit would give up after 5 tries.
-      unitConfig.StartLimitIntervalSec = 0;
-
       serviceConfig = {
         Type = "simple";
         Slice = "rt.slice";
@@ -147,7 +144,7 @@ in
         # read the whole system journal, which the server copies into ClickHouse
         SupplementaryGroups = [ "systemd-journal" ];
         ExecStart = "${cfg.package}/bin/qitech_control";
-        ExecStopPost = "-${nicStatsScript}";
+        ExecStopPost = "-${config.systemd.package}/bin/systemd-cat -t qitech-nic-stats ${nicStatsScript}";
         Restart = "always";
         RestartSec = "10s";
         # The machines run in this process: under memory pressure kill anything else first

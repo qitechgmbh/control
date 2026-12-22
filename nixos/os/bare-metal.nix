@@ -11,12 +11,10 @@
   # Keep journald logs persistent across reboots with bounded disk usage and
   # 30s flush cadence so sudden power loss loses at most ~30s of WARN/INFO logs
   # without putting meaningful I/O load on low-power HMI hardware.
-  services.journald = {
-    storage = "persistent";
-    extraConfig = ''
-      SystemMaxUse=500M
-      SyncIntervalSec=30s
-    '';
+  services.journald.settings.Journal = {
+    Storage = "persistent";
+    SystemMaxUse = "500M";
+    SyncIntervalSec = "30s";
   };
 
   imports = [

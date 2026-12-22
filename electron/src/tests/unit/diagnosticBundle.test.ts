@@ -115,6 +115,51 @@ describe("diagnostic-bundle", () => {
     expect(clean).not.toContain("abc def");
   });
 
+  it.each([
+    ['{"password":"hunter2"}', '{"password":<REDACTED>}'],
+    ['  "apiKey": "hunter2",', '  "apiKey": <REDACTED>,'],
+    ['msg \\"password\\":\\"hunter2\\" ok', 'msg \\"password\\":<REDACTED> ok'],
+    ['Config { token: Some("hunter2"), port: 1 }', "port: 1 }"],
+    ["password: hunter2", "password: <REDACTED>"],
+    ["run --token hunter2 --verbose", "run --token <REDACTED> --verbose"],
+    ["Authorization: Basic hunter2", "Authorization: Basic <REDACTED>"],
+    ['{"Authorization":"Basic hunter2"}', '"Basic <REDACTED>"}'],
+    ["wpa psk=hunter2 up", "wpa psk=<REDACTED> up"],
+    ["https://user:p@hunter2@host/x", "https://host/x"],
+    ["https://user:p/hunter2@host/x", "https://host/x"],
+    ["api_token = hunter2 port = 1", "api_token = <REDACTED> port = 1"],
+    ['password = "hunter2"', "password = <REDACTED>"],
+    ['Config { password: Secret("hunter2") }', "password: <REDACTED>) }"],
+    ["fetch ghp_hunter2hunter2hunter2 failed", "fetch <REDACTED> failed"],
+    ["Environment=GITHUB_TOKEN=hunter2 A=1", "GITHUB_TOKEN=<REDACTED> A=1"],
+  ])("redacts the secret in %s", (line, expected) => {
+    const clean = sanitizeSensitiveText(line);
+    expect(clean).toContain(expected);
+    expect(clean).not.toContain("hunter2");
+  });
+
+  it.each([
+    "authenticated=true author=x",
+    "author: x",
+    "api::token::store: loaded 3 entries",
+    "http://localhost:3001/@scope/file",
+    "Basic configuration loaded",
+    "Environment=TOKEN_COUNT A = 1",
+    '"tokens": [',
+  ])("leaves %s unchanged", (line) => {
+    expect(sanitizeSensitiveText(line)).toBe(line);
+  });
+
+  it.each(["a.", "TOKEN", "auth_", "://a:", "--token ", '"token":"\\'])(
+    "handles a long line of repeated %s quickly",
+    (chunk) => {
+      const line = chunk.repeat(Math.ceil(100_000 / chunk.length));
+      const startedAt = performance.now();
+      sanitizeSensitiveText(line);
+      expect(performance.now() - startedAt).toBeLessThan(1000);
+    },
+  );
+
   it("survives command failures, queries cross-boot journals with sudo fallback, and redacts secrets", async () => {
     const journalCalls: string[][] = [];
 
@@ -170,9 +215,14 @@ describe("diagnostic-bundle", () => {
     );
     expect(bundle).toContain("SECTION 6: PREVIOUS BOOT LOGS TAIL (-b -1)");
 
-    // Section 4 & 5 must query across boots (no -b flag) so reboots never hide logs.
+    // journalctl -k implies the current boot, so section 4 must match on the transport.
     expect(
-      journalCalls.some((a) => a.includes("-k") && !a.includes("-b")),
+      journalCalls.some(
+        (a) =>
+          a.includes("_TRANSPORT=kernel") &&
+          !a.includes("-k") &&
+          !a.includes("-b"),
+      ),
     ).toBe(true);
     expect(
       journalCalls.some(
