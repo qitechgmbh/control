@@ -1,4 +1,6 @@
-import type { Plugin } from "chart.js";
+import type { ChartArea, Plugin } from "chart.js";
+
+const LABEL_HEIGHT = 16;
 
 /** A horizontal reference line (threshold, tolerance). */
 export type HLine = {
@@ -6,8 +8,29 @@ export type HLine = {
   color: string;
   dash?: number[];
   width?: number;
+  /** Drawn on the line, at the left edge. */
   label?: string;
 };
+
+/** Above the line, or below it if there is no room. */
+function drawLabel(
+  ctx: CanvasRenderingContext2D,
+  area: ChartArea,
+  label: string,
+  color: string,
+  py: number,
+) {
+  ctx.font = "600 12px system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  const width = ctx.measureText(label).width + 8;
+  const above = py - LABEL_HEIGHT - 2;
+  const top = above >= area.top ? above : py + 2;
+
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fillRect(area.left + 4, top, width, LABEL_HEIGHT);
+  ctx.fillStyle = color;
+  ctx.fillText(label, area.left + 8, top + LABEL_HEIGHT / 2);
+}
 
 /**
  * Draws horizontal reference lines and extends the y range so they never fall
@@ -52,6 +75,7 @@ export function thresholdsPlugin(getLines: () => HLine[]): Plugin<"line"> {
         ctx.moveTo(chartArea.left, py);
         ctx.lineTo(chartArea.right, py);
         ctx.stroke();
+        if (line.label) drawLabel(ctx, chartArea, line.label, line.color, py);
       }
       ctx.restore();
     },

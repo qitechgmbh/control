@@ -50,6 +50,20 @@ const PRESSURE_PID_GAIN_PATHS: PidGainPaths = PidGainPaths {
 /// (TH) at the same level.
 const THERMAL_WARNING_PERCENT: f64 = 85.0;
 
+/// Thermal load in percent below which the warning is cleared again. Lower than the level that raises
+/// it, so the warning does not flicker while the load hovers around that level.
+const THERMAL_WARNING_CLEAR_PERCENT: f64 = 80.0;
+
+/// Whether to warn about a thermal load, given whether the warning is already active.
+fn thermal_warning(active: bool, load_percent: f64) -> bool {
+    let threshold = if active {
+        THERMAL_WARNING_CLEAR_PERCENT
+    } else {
+        THERMAL_WARNING_PERCENT
+    };
+    load_percent >= threshold
+}
+
 /// The nine inverter status bits and what is known about an overload, exported as state properties.
 struct InverterStatusProperties {
     running: StateProperty<bool>,
@@ -107,10 +121,14 @@ impl InverterStatusProperties {
         self.abc_fault.set(status.abc_);
         self.fault_occurence.set(status.fault_occurence);
         self.fault_code.set(inverter.fault_code.map(i64::from));
-        self.motor_thermal_warning
-            .set(inverter.thermal_load.motor >= THERMAL_WARNING_PERCENT);
-        self.inverter_thermal_warning
-            .set(inverter.thermal_load.inverter >= THERMAL_WARNING_PERCENT);
+        self.motor_thermal_warning.set(thermal_warning(
+            self.motor_thermal_warning.get(),
+            inverter.thermal_load.motor,
+        ));
+        self.inverter_thermal_warning.set(thermal_warning(
+            self.inverter_thermal_warning.get(),
+            inverter.thermal_load.inverter,
+        ));
         self.motor_current_limit.set(inverter.motor_current_limit);
     }
 }
@@ -666,5 +684,37 @@ impl ScrewSpeedController {
         }
 
         self.publish_autotune();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How often the warning changes over a series of thermal loads
+    fn changes(loads: &[f64]) -> usize {
+        let mut active = false;
+        loads
+            .iter()
+            .filter(|load| {
+                let previous = active;
+                active = thermal_warning(active, **load);
+                active != previous
+            })
+            .count()
+    }
+
+    #[test]
+    fn thermal_warning_does_not_flicker_around_the_threshold() {
+        assert_eq!(changes(&[84.9, 85.0, 84.9, 85.0, 84.9, 85.0]), 1);
+        assert_eq!(changes(&[85.0, 80.0, 79.9, 80.0, 79.9, 84.9]), 2);
+    }
+
+    #[test]
+    fn thermal_warning_is_raised_at_85_and_cleared_below_80() {
+        assert!(!thermal_warning(false, 84.9));
+        assert!(thermal_warning(false, 85.0));
+        assert!(thermal_warning(true, 80.0));
+        assert!(!thermal_warning(true, 79.9));
     }
 }

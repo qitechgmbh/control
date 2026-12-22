@@ -329,6 +329,7 @@ export function Extruder3GraphsPage() {
                         type: "threshold" as const,
                         value: motorCurrentLimit,
                         label: "Motor current limit",
+                        showLabel: true,
                         color: "#ef4444",
                         dash: [5, 5],
                         show: true,

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -251,7 +252,8 @@ impl From<MitsubishiCS80Requests> for MitsubishiCS80Request {
                 request,
                 MitsubishiCS80Register::FaultRecord,
                 1,
-                RequestType::OperationCommand,
+                // The manual lists it as read/write, not as a monitor register
+                RequestType::ReadWrite,
             ),
             MitsubishiCS80Requests::ReadThermalLoad => Self::read_registers(
                 request,
@@ -336,6 +338,10 @@ pub struct ThermalLoad {
 
 #[derive(Debug)]
 pub struct MitsubishiCS80 {
+    /// The machine the inverter belongs to, for log messages
+    machine: String,
+    /// Exception each request was last answered with, so a repeating one is only logged once
+    exceptions: HashMap<u32, u8>,
     // Communication
     pub status: MitsubishiCS80Status,
     pub motor_status: MotorStatus,
@@ -427,8 +433,10 @@ fn response_register(resp: &ModbusResponse, index: usize) -> Option<u16> {
 }
 
 impl MitsubishiCS80 {
-    pub fn new() -> Self {
+    pub fn new(machine: String) -> Self {
         Self {
+            machine,
+            exceptions: HashMap::new(),
             motor_status: MotorStatus::default(),
             status: MitsubishiCS80Status::default(),
             thermal_load: ThermalLoad::default(),
@@ -531,9 +539,20 @@ impl MitsubishiCS80 {
             Err(_) => return,
         };
 
+        if let Some(code) = self.modbus_serial_interface.get_exception() {
+            if self.is_new_exception(control_request_type, code) {
+                tracing::warn!(
+                    "{}: inverter answered {response_type:?} (request {control_request_type}) with Modbus exception {code}",
+                    self.machine
+                );
+            }
+            return;
+        }
+
         let Some(response) = self.modbus_serial_interface.get_response().cloned() else {
             return;
         };
+        self.exceptions.remove(&control_request_type);
 
         match response_type {
             MitsubishiCS80Requests::ReadInverterStatus => {
@@ -554,6 +573,11 @@ impl MitsubishiCS80 {
             // Other request types don't need response handling
             _ => {}
         }
+    }
+
+    /// False if the request already failed with the same code since its last good response
+    fn is_new_exception(&mut self, control_request_type: u32, code: u8) -> bool {
+        self.exceptions.insert(control_request_type, code) != Some(code)
     }
 
     fn convert_frequency_to_word(&self, frequency: Frequency) -> u16 {
@@ -637,11 +661,18 @@ impl MitsubishiCS80 {
 
 #[cfg(test)]
 mod tests {
+    use qitech_lib::ethercat_hal::DeviceError;
+    use qitech_lib::ethercat_hal::io::serial_interface::SerialEncoding;
     use qitech_lib::units::electric_current::ampere;
 
     use super::*;
+    use crate::modbus::modbus_crc16;
 
     const FAULT: u16 = 1 << 15;
+
+    fn inverter() -> MitsubishiCS80 {
+        MitsubishiCS80::new("Extruder V3 (serial 1)".to_string())
+    }
 
     fn response(registers: &[u16]) -> ModbusResponse {
         let mut data = vec![registers.len() as u8 * 2];
@@ -696,7 +727,7 @@ mod tests {
 
     #[test]
     fn motor_status_is_scaled() {
-        let mut inverter = MitsubishiCS80::new();
+        let mut inverter = inverter();
         inverter.handle_motor_status(&response(&[5000, 320, 4000]));
 
         let status = inverter.motor_status;
@@ -706,7 +737,7 @@ mod tests {
 
     #[test]
     fn fault_code_follows_the_fault_bit() {
-        let mut inverter = MitsubishiCS80::new();
+        let mut inverter = inverter();
 
         // An old record without an active fault
         inverter.handle_fault_record(&response(&[0x31]));
@@ -723,7 +754,7 @@ mod tests {
 
     #[test]
     fn thermal_load_is_in_percent() {
-        let mut inverter = MitsubishiCS80::new();
+        let mut inverter = inverter();
         inverter.handle_thermal_load(&response(&[853, 120]));
 
         assert!((inverter.thermal_load.motor - 85.3).abs() < 1e-9);
@@ -732,7 +763,7 @@ mod tests {
 
     #[test]
     fn motor_current_limit_of_zero_means_disabled() {
-        let mut inverter = MitsubishiCS80::new();
+        let mut inverter = inverter();
         inverter.handle_motor_current_limit(&response(&[440]));
         let limit = inverter.motor_current_limit.expect("limit should be set");
         assert!((limit.get::<ampere>() - 4.4).abs() < 1e-9);
@@ -743,11 +774,95 @@ mod tests {
 
     #[test]
     fn truncated_responses_are_ignored() {
-        let mut inverter = MitsubishiCS80::new();
+        let mut inverter = inverter();
         inverter.handle_thermal_load(&response(&[853]));
         inverter.handle_motor_current_limit(&response(&[]));
 
         assert_eq!(inverter.thermal_load.motor, 0.0);
         assert!(inverter.motor_current_limit.is_none());
+    }
+
+    /// Answers reads of `rejected` with exception 2 and every other read with zeros
+    struct FakeInverter {
+        rejected: Option<u16>,
+        reply: Option<Vec<u8>>,
+    }
+
+    impl SerialInterfaceDevice for FakeInverter {
+        fn serial_interface_read_message(&mut self, _port: usize) -> Option<Vec<u8>> {
+            self.reply.take()
+        }
+
+        fn serial_interface_write_message(
+            &mut self,
+            _port: usize,
+            message: Vec<u8>,
+        ) -> Result<bool, DeviceError> {
+            if message.is_empty() {
+                return Ok(true);
+            }
+
+            let address = u16::from_be_bytes([message[2], message[3]]);
+            let mut reply = if message[1] != 0x03 {
+                message[..6].to_vec()
+            } else if self.rejected == Some(address) {
+                vec![1, 0x83, 2]
+            } else {
+                let bytes = message[5] * 2;
+                [vec![1, 3, bytes], vec![0; bytes.into()]].concat()
+            };
+            reply.extend(modbus_crc16(&reply).to_le_bytes());
+            self.reply = Some(reply);
+            Ok(true)
+        }
+
+        fn serial_interface_has_messages(&mut self, _port: usize) -> bool {
+            self.reply.is_some()
+        }
+
+        fn get_serial_encoding(&self, _port: usize) -> Option<SerialEncoding> {
+            Some(SerialEncoding::Coding8N1)
+        }
+
+        fn get_baudrate(&self, _port: usize) -> Option<u32> {
+            Some(19200)
+        }
+
+        fn serial_interface_initialize(&mut self, _port: usize) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn exceptions_are_remembered_until_the_request_succeeds() {
+        let limit = u32::from(MitsubishiCS80Requests::ReadMotorCurrentLimit);
+        let mut inverter = inverter();
+        let mut device = FakeInverter {
+            rejected: Some(MitsubishiCS80Register::MotorCurrentLimit.address()),
+            reply: None,
+        };
+        let start = Instant::now();
+        let mut run =
+            |inverter: &mut MitsubishiCS80, device: &mut FakeInverter, seconds: [u64; 2]| {
+                for ms in seconds[0] * 1000..seconds[1] * 1000 {
+                    inverter.act(start + Duration::from_millis(ms), device);
+                }
+            };
+
+        run(&mut inverter, &mut device, [0, 5]);
+        assert_eq!(inverter.exceptions, HashMap::from([(limit, 2)]));
+
+        device.rejected = None;
+        run(&mut inverter, &mut device, [5, 10]);
+        assert!(inverter.exceptions.is_empty());
+    }
+
+    #[test]
+    fn a_repeating_exception_is_only_new_once() {
+        let mut inverter = inverter();
+        assert!(inverter.is_new_exception(13, 2));
+        assert!(!inverter.is_new_exception(13, 2));
+        assert!(inverter.is_new_exception(13, 1));
+        assert!(inverter.is_new_exception(14, 1));
     }
 }

@@ -41,6 +41,8 @@ pub struct ModbusSerialInterface {
     baudrate: Option<u32>,
     encoding: Option<SerialEncoding>,
     response: Option<ModbusResponse>,
+    /// Exception code the slave answered `last_message_id` with
+    exception: Option<u8>,
     state: State,
     last_message_size: usize,
     last_message_delay: u32,
@@ -59,6 +61,7 @@ impl ModbusSerialInterface {
             request_map: HashMap::new(),
             request_metadata_map: HashMap::new(),
             response: None,
+            exception: None,
             last_message_size: 0,
             last_message_delay: 0,
             state: State::Uninitialized,
@@ -109,6 +112,7 @@ impl ModbusSerialInterface {
         // The slave answered, just not with data. Without this the interface would keep waiting
         // for a response that never comes.
         if let Some(code) = exception_code(&raw_response) {
+            self.exception = Some(code);
             self.last_message_size = raw_response.len();
             self.state = State::WaitingForReceiveAccept;
             return Err(anyhow::anyhow!("modbus exception {code}"));
@@ -228,6 +232,10 @@ impl ModbusSerialInterface {
         self.response.as_ref()
     }
 
+    pub const fn get_exception(&self) -> Option<u8> {
+        self.exception
+    }
+
     pub fn act(&mut self, now_ts: Instant, serial_interface: &mut dyn SerialInterfaceDevice) {
         let elapsed = now_ts.duration_since(self.last_ts);
 
@@ -249,6 +257,7 @@ impl ModbusSerialInterface {
 
         self.last_ts = now_ts;
         self.response = None;
+        self.exception = None;
         match self.state {
             State::WaitingForResponse => match self.read_modbus_response(serial_interface) {
                 Ok(response) => {
