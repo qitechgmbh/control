@@ -1,4 +1,5 @@
 {
+  config,
   inputs,
   lib,
   pkgs,
@@ -290,10 +291,10 @@ in
   # Dont edit
   system.stateVersion = "24.11";
 
-  # The ClickHouse module defaults to UTC, which would show graphs and exports in UTC.
-  # Ranks above that default and below a plain `time.timeZone = "...";`, so a machine in another
-  # time zone sets its own in /etc/nixos/hardware-configuration.nix.
-  time.timeZone = lib.mkOverride 900 "Europe/Berlin";
+  # Leave the time zone to GNOME / timedatectl. The ClickHouse module would set UTC, because
+  # ClickHouse reads its zone at startup; it gets its own below instead.
+  time.timeZone = lib.mkOverride 900 null;
+  systemd.services.clickhouse.environment.TZ = "UTC";
 
   # The machines matter more than their history: ClickHouse is killed first when memory runs
   # out, and comes back on its own.
@@ -301,6 +302,34 @@ in
     Restart = "on-failure";
     RestartSec = "10s";
     OOMScoreAdjust = 500;
+  };
+
+  # Machines that ran ClickHouse before the log settings below still have its old log tables:
+  # the ones now disabled, and the ones ClickHouse renamed to `<name>_<n>` because their
+  # definition changed. Neither expires, so drop them.
+  systemd.services.clickhouse-drop-old-logs = {
+    description = "Drop outdated ClickHouse log tables";
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "clickhouse.service" ];
+    after = [ "clickhouse.service" ];
+    path = [ config.services.clickhouse.package ];
+    serviceConfig = {
+      Type = "oneshot";
+      DynamicUser = true;
+    };
+    environment.HOME = "/tmp";
+    script = ''
+      client() { clickhouse-client --host 127.0.0.1 "$@"; }
+      # ClickHouse renames on the first write, so force that now
+      client --query "SYSTEM FLUSH LOGS"
+      client --query "
+        SELECT 'DROP TABLE system.' || name || ' SETTINGS max_table_size_to_drop = 0;'
+        FROM system.tables
+        WHERE database = 'system' AND engine LIKE '%MergeTree'
+          AND match(name, '^(metric_log|asynchronous_metric_log|trace_log|part_log|query_metric_log|processors_profile_log)$|_log_[0-9]+$')
+        FORMAT TSVRaw
+      " | client --multiquery
+    '';
   };
 
   # define clickhouse db service
