@@ -7,7 +7,7 @@ This release adds a database to QiTech Control. Machine data is now recorded for
 - [#1840](https://github.com/qitechgmbh/control/pull/1840) Added Aquapath V2, the 2026 variant without a heater in the left reservoir
 
 ## Database & Graphs
-- [#1810](https://github.com/qitechgmbh/control/pull/1810), [#1884](https://github.com/qitechgmbh/control/pull/1884) Measurements, settings changes, events and the system journal are now stored in a local ClickHouse database for 30 days
+- [#1810](https://github.com/qitechgmbh/control/pull/1810), [#1884](https://github.com/qitechgmbh/control/pull/1884) Measurements, events and the system journal are now stored in a local ClickHouse database for 30 days, along with the full history of settings changes
 - [#1810](https://github.com/qitechgmbh/control/pull/1810) Rebuilt the graphs with time windows of up to 30 days and better touch gestures for panning and zooming
 - [#1810](https://github.com/qitechgmbh/control/pull/1810) Graph markers are now saved per machine in the database
 - [#1810](https://github.com/qitechgmbh/control/pull/1810) Graphs can be exported as Excel, CSV or Parquet, with a selectable time range and resolution
@@ -36,6 +36,7 @@ This release adds a database to QiTech Control. Machine data is now recorded for
 - [#1850](https://github.com/qitechgmbh/control/pull/1850) Update nixbuild/nix-quick-install-action to 36
 - [#1851](https://github.com/qitechgmbh/control/pull/1851) Update cachix/cachix-action to 18
 - [#1842](https://github.com/qitechgmbh/control/pull/1842) Update Rust & Electron dependencies
+- [#1887](https://github.com/qitechgmbh/control/pull/1887) Fix vulnerable npm dependencies
 - [#1827](https://github.com/qitechgmbh/control/pull/1827) Remove the unused i18next localization
 
 **Full Changelog**: https://github.com/qitechgmbh/control/compare/4.0.2...4.1.0
