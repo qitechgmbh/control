@@ -290,6 +290,19 @@ in
   # Dont edit
   system.stateVersion = "24.11";
 
+  # The ClickHouse module defaults to UTC, which would show graphs and exports in UTC.
+  # Ranks above that default and below a plain `time.timeZone = "...";`, so a machine in another
+  # time zone sets its own in /etc/nixos/hardware-configuration.nix.
+  time.timeZone = lib.mkOverride 900 "Europe/Berlin";
+
+  # The machines matter more than their history: ClickHouse is killed first when memory runs
+  # out, and comes back on its own.
+  systemd.services.clickhouse.serviceConfig = {
+    Restart = "on-failure";
+    RestartSec = "10s";
+    OOMScoreAdjust = 500;
+  };
+
   # define clickhouse db service
   services.clickhouse = {
     enable = true;
@@ -302,13 +315,25 @@ in
       max_connections = 128;
       max_concurrent_queries = 128;
 
-      profiles = {
-        default = {
-          max_memory_usage = 4294967296;
-          max_execution_time = 300;
-        };
-      };
+      # Default is 0.9, which leaves too little for the server and the UI
+      max_server_memory_usage_to_ram_ratio = 0.5;
+
+      # ClickHouse's own log tables have no expiry by default and would fill the disk
+      system_tables.ttl = "event_date + INTERVAL 7 DAY DELETE";
+      total_memory_profiler_step = 0;
     };
+
+    # Log tables that grow all the time and that nothing here reads
+    extraServerConfig = ''
+      <clickhouse>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <trace_log remove="1"/>
+        <part_log remove="1"/>
+        <query_metric_log remove="1"/>
+        <processors_profile_log remove="1"/>
+      </clickhouse>
+    '';
 
     usersConfig = {
       users = {

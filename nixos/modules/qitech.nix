@@ -103,6 +103,8 @@ in
         ExecStart = "${cfg.package}/bin/qitech_control";
         Restart = "always";
         RestartSec = "10s";
+        # The machines run in this process: under memory pressure kill anything else first
+        OOMScoreAdjust = -900;
 
         # Capabilities
         CapabilityBoundingSet = "CAP_NET_RAW CAP_IPC_LOCK CAP_NET_ADMIN CAP_SYS_NICE CAP_DAC_OVERRIDE";
