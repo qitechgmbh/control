@@ -217,6 +217,7 @@ async fn migrate_db(client: &clickhouse::Client) -> anyhow::Result<()> {
 
     let migration = include_str!("../migrations/init_machine_state_property_records.sql");
     client.query(migration).execute().await?;
+    upgrade_machine_state_property_records(client).await?;
 
     let migration = include_str!("../migrations/init_machine_measurements.sql");
     client.query(migration).execute().await?;
@@ -232,6 +233,31 @@ async fn migrate_db(client: &clickhouse::Client) -> anyhow::Result<()> {
     let migration = include_str!("../migrations/init_system_journal.sql");
     client.query(migration).execute().await?;
 
+    Ok(())
+}
+
+/// Adds the 30 day expiry to a `machine_state_property_records` table created without it.
+/// ClickHouse then also expires the rows already stored, in the background.
+async fn upgrade_machine_state_property_records(client: &clickhouse::Client) -> anyhow::Result<()> {
+    let create: String = client
+        .query(
+            "SELECT create_table_query FROM system.tables
+             WHERE database = 'control_hub' AND name = 'machine_state_property_records'",
+        )
+        .fetch_one()
+        .await?;
+    if create.contains(" TTL ") {
+        return Ok(());
+    }
+
+    tracing::info!("adding the 30 day expiry to machine_state_property_records");
+    client
+        .query(
+            "ALTER TABLE control_hub.machine_state_property_records
+             MODIFY TTL timestamp + INTERVAL 30 DAY",
+        )
+        .execute()
+        .await?;
     Ok(())
 }
 
@@ -352,6 +378,48 @@ mod tests {
             statements
                 .iter()
                 .all(|s| s.trim_start().starts_with("ALTER TABLE"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    /// Against a real ClickHouse, see `test_db`.
+    #[tokio::test]
+    #[ignore]
+    async fn adds_the_expiry_to_an_existing_state_table() {
+        let db = test_db().await;
+        let table = "control_hub.machine_state_property_records";
+        for statement in [
+            format!("ALTER TABLE {table} REMOVE TTL"),
+            format!(
+                "INSERT INTO {table} SELECT now() - INTERVAL days DAY, 1, 'x', 'Registered', '{{}}'
+                 FROM (SELECT arrayJoin([1, 40]) AS days)"
+            ),
+        ] {
+            db.query(&statement).execute().await.unwrap();
+        }
+
+        migrate_db(&db).await.unwrap();
+        migrate_db(&db).await.unwrap();
+
+        let mut rows = 0u64;
+        for _ in 0..50 {
+            rows = db
+                .query(&format!("SELECT count() FROM {table}"))
+                .fetch_one()
+                .await
+                .unwrap();
+            if rows == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            rows, 1,
+            "the 40 day old row is gone, the recent one is kept"
         );
     }
 }
