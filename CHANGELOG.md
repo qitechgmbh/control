@@ -1,3 +1,45 @@
+# `4.1.0`
+_22.12.2026_
+
+This release adds a database to QiTech Control. Machine data is now recorded for 30 days, so graphs can go back much further than the last hour and still have their data after a restart. The data is also no longer downsampled to one value per second. Every frame the backend sends is kept, which is about 32 values per second.
+
+## New Machines
+- [#1840](https://github.com/qitechgmbh/control/pull/1840) Added Aquapath V2, the 2026 variant without a heater in the left reservoir
+
+## Database & Graphs
+- [#1810](https://github.com/qitechgmbh/control/pull/1810), [#1884](https://github.com/qitechgmbh/control/pull/1884) Measurements, settings changes, events and the system journal are now stored in a local ClickHouse database for 30 days
+- [#1810](https://github.com/qitechgmbh/control/pull/1810) Rebuilt the graphs with time windows of up to 30 days and better touch gestures for panning and zooming
+- [#1810](https://github.com/qitechgmbh/control/pull/1810) Graph markers are now saved per machine in the database
+- [#1810](https://github.com/qitechgmbh/control/pull/1810) Graphs can be exported as Excel, CSV or Parquet, with a selectable time range and resolution
+- [#1810](https://github.com/qitechgmbh/control/pull/1810) Added a Database page to the setup. It shows how much storage the database uses and can export all recorded data
+
+## Extruder V2 & V3
+- [#1867](https://github.com/qitechgmbh/control/pull/1867) Clicking Extrude below the minimum extrusion temperature now shows which zones are too cold instead of an API error
+- [#1817](https://github.com/qitechgmbh/control/pull/1817) Fixed presets only applying one of the three pressure PID gains
+
+## Winder
+- [#1841](https://github.com/qitechgmbh/control/pull/1841) The puller speed is now shown with 2 decimals and can be entered in 0.01 steps with the numpad
+
+## General
+- [#1817](https://github.com/qitechgmbh/control/pull/1817) Presets are now stored in a file with a backup, so they are no longer lost. Existing presets are carried over
+- [#1817](https://github.com/qitechgmbh/control/pull/1817) Fixed imported presets losing their settings. Settings missing from a preset are now shown and filled in with the machine defaults
+- [#1866](https://github.com/qitechgmbh/control/pull/1866) Installed versions on the update page now show their branch, release or commit again
+- [#1810](https://github.com/qitechgmbh/control/pull/1810) Fixed the UI taking up to 30 seconds to connect to the backend after booting
+
+## Operating System
+- [#1854](https://github.com/qitechgmbh/control/pull/1854) Upgraded to NixOS 26.11
+- [#1844](https://github.com/qitechgmbh/control/pull/1844) Added support for USB Wi-Fi dongles
+
+## Dependencies
+- [#1845](https://github.com/qitechgmbh/control/pull/1845) Update nixpkgs
+- [#1836](https://github.com/qitechgmbh/control/pull/1836), [#1856](https://github.com/qitechgmbh/control/pull/1856), [#1858](https://github.com/qitechgmbh/control/pull/1858), [#1859](https://github.com/qitechgmbh/control/pull/1859), [#1861](https://github.com/qitechgmbh/control/pull/1861), [#1875](https://github.com/qitechgmbh/control/pull/1875), [#1881](https://github.com/qitechgmbh/control/pull/1881) Update home-manager
+- [#1850](https://github.com/qitechgmbh/control/pull/1850) Update nixbuild/nix-quick-install-action to 36
+- [#1851](https://github.com/qitechgmbh/control/pull/1851) Update cachix/cachix-action to 18
+- [#1842](https://github.com/qitechgmbh/control/pull/1842) Update Rust & Electron dependencies
+- [#1827](https://github.com/qitechgmbh/control/pull/1827) Remove the unused i18next localization
+
+**Full Changelog**: https://github.com/qitechgmbh/control/compare/4.0.2...4.1.0
+
 # `4.0.2`
 _30.11.2026_
 
