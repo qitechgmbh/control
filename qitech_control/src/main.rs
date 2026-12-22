@@ -37,6 +37,15 @@ use crate::machines::aquapath::AquapathSingleHeated;
 
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
+    // A panic in the EtherCAT runtime (e.g. a SubDevice that times out in PRE-OP or
+    // never reaches OP) leaves this process running with no bus. Exit instead, so
+    // systemd restarts the backend and the bring-up is tried again.
+    let default_panic_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_panic_hook(info);
+        std::process::exit(1);
+    }));
+
     interface::bring_up_all_ethernet();
     let mut config_rt = RuntimeConfiguration::new()
         .requests_per_cycle_max(10)
@@ -139,7 +148,8 @@ fn ecat_config(stay_preop: bool) -> EtherCATConfig {
         realtime_optimizations: None,
         dc_config,
         wkc_mismatch_threshold: 5,
-        op_ramp_grace_cycles: 10000,
+        // ~1 ms per cycle: 10 s was too short for a cold boot, where some SubDevices reach OP late.
+        op_ramp_grace_cycles: 30000,
         max_consecutive_tx_rx_failures: 5,
     };
 

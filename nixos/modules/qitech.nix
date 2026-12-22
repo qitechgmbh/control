@@ -93,6 +93,9 @@ in
       # up the machines.
       after = [ "network.target" ];
 
+      # Keep retrying a failed bring-up; the default start limit would give up after 5 tries.
+      unitConfig.StartLimitIntervalSec = 0;
+
       serviceConfig = {
         Type = "simple";
         Slice = "rt.slice";
@@ -102,7 +105,7 @@ in
         SupplementaryGroups = [ "systemd-journal" ];
         ExecStart = "${cfg.package}/bin/qitech_control";
         Restart = "always";
-        RestartSec = "10s";
+        RestartSec = "2s";
 
         # Capabilities
         CapabilityBoundingSet = "CAP_NET_RAW CAP_IPC_LOCK CAP_NET_ADMIN CAP_SYS_NICE CAP_DAC_OVERRIDE";
