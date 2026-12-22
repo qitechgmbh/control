@@ -1,4 +1,4 @@
-import { Topbar } from "@/components/Topbar";
+import { Topbar } from "@/components/layout/Topbar";
 import { MachineProperties } from "@/machines/types";
 import { useParams } from "@tanstack/react-router";
 import React from "react";

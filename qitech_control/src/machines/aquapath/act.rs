@@ -4,9 +4,9 @@ use std::time::Instant;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::Machine;
 
-use super::AquapathV1;
+use super::Aquapath;
 
-impl Machine for AquapathV1 {
+impl<const LEFT_HEATED: bool> Machine for Aquapath<LEFT_HEATED> {
     fn act(&mut self, _: Duration) -> ActResult {
         let now = Instant::now();
 

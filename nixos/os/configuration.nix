@@ -62,7 +62,10 @@ in
       trusted-public-keys = [
         "qitech.cachix.org-1:l7UTb2FOVAEpRTGTUQTBBPis0JhXZGiANPDKBRbO8Vo="
       ];
-      experimental-features = "nix-command flakes";
+      experimental-features = [
+        "nix-command"
+        "flakes"
+      ];
       cores = 0; # Use all CPUs available to the build; the system.slice cpuset decides how many that is
       http-connections = 10;
       download-attempts = 15;
@@ -100,6 +103,12 @@ in
   networking.networkmanager.enable = true;
   # ... but do not interfere with ethercat
   networking.networkmanager.unmanaged = [ "type:ethernet" ];
+
+  # USB Wi-Fi dongles (for displays that ship without a network card)
+  # Firmware for Realtek/Intel/MediaTek Wi-Fi and Bluetooth (e.g. rtw89 RTL8851BU)
+  hardware.enableRedistributableFirmware = true;
+  # Switch dongles that enumerate as a "driver CD" into Wi-Fi mode
+  hardware.usb-modeswitch.enable = true;
 
   # Enable the X11 windowing system.
   services.displayManager.gdm = {
@@ -280,4 +289,70 @@ in
 
   # Dont edit
   system.stateVersion = "24.11";
+
+  # Leave the time zone to GNOME / timedatectl. The ClickHouse module would set UTC, because
+  # ClickHouse reads its zone at startup; it gets its own below instead.
+  time.timeZone = lib.mkOverride 900 null;
+  systemd.services.clickhouse.environment.TZ = "UTC";
+
+  # The machines matter more than their history: ClickHouse is killed first when memory runs
+  # out, and comes back on its own.
+  systemd.services.clickhouse.serviceConfig = {
+    Restart = "on-failure";
+    RestartSec = "10s";
+    OOMScoreAdjust = 500;
+  };
+
+  # define clickhouse db service
+  services.clickhouse = {
+    enable = true;
+
+    serverConfig = {
+      listen_host = "127.0.0.1";
+      http_port = 8123;
+      tcp_port = 9000;
+
+      max_connections = 128;
+      max_concurrent_queries = 128;
+
+      # Default is 0.9, which leaves too little for the server and the UI
+      max_server_memory_usage_to_ram_ratio = 0.5;
+
+      # ClickHouse's own log tables have no expiry by default and would fill the disk
+      system_tables.ttl = "event_date + INTERVAL 7 DAY DELETE";
+      total_memory_profiler_step = 0;
+    };
+
+    # Log tables that grow all the time and that nothing here reads
+    extraServerConfig = ''
+      <clickhouse>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <trace_log remove="1"/>
+        <part_log remove="1"/>
+        <query_metric_log remove="1"/>
+        <processors_profile_log remove="1"/>
+      </clickhouse>
+    '';
+
+    usersConfig = {
+      users = {
+        default = {
+          networks = {
+            ip = [
+              "127.0.0.1"
+              "::1"
+            ];
+          };
+        };
+      };
+
+      profiles = {
+        default = {
+          max_memory_usage = 4294967296;
+          max_execution_time = 300;
+        };
+      };
+    };
+  };
 }

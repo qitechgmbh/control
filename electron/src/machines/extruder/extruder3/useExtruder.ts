@@ -1,4 +1,4 @@
-import { toastError } from "@/components/Toast";
+import { toastError } from "@/components/feedback/Toast";
 import { useMachineMutate as useMachineMutation } from "@/client/useClient";
 import { useStateOptimistic } from "@/lib/useStateOptimistic";
 import { MachineIdentificationUnique } from "@/machines/types";
@@ -274,6 +274,21 @@ export function useExtruder3() {
     }
   };
 
+  // Sets all gains in one request. The single setters below fill in the other
+  // two from the last render, so calling them in a row would undo each other.
+  const setPressurePid = (settings: { kp: number; ki: number; kd: number }) => {
+    updateStateOptimistically(
+      (current) => {
+        Object.assign(current.data.pid_settings.pressure, settings);
+      },
+      () =>
+        requestPressurePidSettings({
+          machine_identification_unique: machineIdentification,
+          data: { SetPressurePidSettings: settings },
+        }),
+    );
+  };
+
   const setPressurePidKp = (kp: number) => {
     updateStateOptimistically(
       (current) => {
@@ -511,6 +526,9 @@ export function useExtruder3() {
   );
 
   return {
+    // Machine identity (graphs load database history with it)
+    machineIdentification,
+
     // Consolidated state
     state: stateOptimistic.value?.data,
 
@@ -561,6 +579,7 @@ export function useExtruder3() {
     setExtruderPressureLimitEnabled,
     setMinExtrusionTemperature,
     setTemperatureTargetEnabled,
+    setPressurePid,
     setPressurePidKp,
     setPressurePidKi,
     setPressurePidKd,

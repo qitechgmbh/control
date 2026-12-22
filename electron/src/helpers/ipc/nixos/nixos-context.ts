@@ -13,7 +13,8 @@ export type NixOSGeneration = {
   current: boolean;
   date: string;
   path: string;
-  kernelVersion?: string;
+  gitKind?: "tag" | "branch" | "commit";
+  gitCommit?: string;
   description?: string;
 };
 
