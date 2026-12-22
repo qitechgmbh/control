@@ -1,5 +1,4 @@
 {
-  config,
   inputs,
   lib,
   pkgs,
@@ -302,34 +301,6 @@ in
     Restart = "on-failure";
     RestartSec = "10s";
     OOMScoreAdjust = 500;
-  };
-
-  # Machines that ran ClickHouse before the log settings below still have its old log tables:
-  # the ones now disabled, and the ones ClickHouse renamed to `<name>_<n>` because their
-  # definition changed. Neither expires, so drop them.
-  systemd.services.clickhouse-drop-old-logs = {
-    description = "Drop outdated ClickHouse log tables";
-    wantedBy = [ "multi-user.target" ];
-    requires = [ "clickhouse.service" ];
-    after = [ "clickhouse.service" ];
-    path = [ config.services.clickhouse.package ];
-    serviceConfig = {
-      Type = "oneshot";
-      DynamicUser = true;
-    };
-    environment.HOME = "/tmp";
-    script = ''
-      client() { clickhouse-client --host 127.0.0.1 "$@"; }
-      # ClickHouse renames on the first write, so force that now
-      client --query "SYSTEM FLUSH LOGS"
-      client --query "
-        SELECT 'DROP TABLE system.' || name || ' SETTINGS max_table_size_to_drop = 0;'
-        FROM system.tables
-        WHERE database = 'system' AND engine LIKE '%MergeTree'
-          AND match(name, '^(metric_log|asynchronous_metric_log|trace_log|part_log|query_metric_log|processors_profile_log)$|_log_[0-9]+$')
-        FORMAT TSVRaw
-      " | client --multiquery
-    '';
   };
 
   # define clickhouse db service
