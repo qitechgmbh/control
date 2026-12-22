@@ -151,13 +151,13 @@ async fn follow(
                     micros,
                 });
                 for row in limiter.admit(row) {
-                    writer.write(&row).await;
+                    writer.write(row).await;
                 }
                 writer.commit().await;
             }
             _ = flush.tick() => {
                 for row in limiter.summaries(Utc::now().timestamp_micros()) {
-                    writer.write(&row).await;
+                    writer.write(row).await;
                 }
                 writer.commit().await;
             }
@@ -423,7 +423,7 @@ mod tests {
         for n in 0..3 {
             let mut r = row(start + n, 0);
             r.timestamp += chrono::Duration::microseconds(123_456);
-            writer.write(&r).await;
+            writer.write(r).await;
         }
         writer.inserter.force_commit().await.unwrap();
 
