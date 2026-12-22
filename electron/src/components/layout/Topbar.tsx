@@ -10,6 +10,7 @@ import { useSidebarlessWidth } from "./SidebarLayout";
 import {
   EthercatDisconnectOverlay,
   EthercatDisturbanceBanner,
+  isSerialOnlyMachinePage,
   shouldLockMachinePageForEthercatDisconnect,
   useEthercatDisturbanceState,
 } from "@/components/feedback/EthercatDisturbanceBanner";
@@ -49,11 +50,13 @@ export function Topbar({ items, pathname }: TopbarProps) {
   const currentPathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const { isIntentionalPreop, hasOutOfOp } = useEthercatDisturbanceState();
+  const { isIntentionalPreop, hasOutOfOp, runtimeLost } =
+    useEthercatDisturbanceState();
   const isContentLocked = shouldLockMachinePageForEthercatDisconnect(
     currentPathname,
     isIntentionalPreop,
     hasOutOfOp,
+    runtimeLost,
   );
 
   return (
@@ -86,7 +89,10 @@ export function Topbar({ items, pathname }: TopbarProps) {
       </div>
 
       <div className="mt-18 flex min-h-0 flex-1 flex-col">
-        <EthercatDisturbanceBanner hideAction={isContentLocked} />
+        <EthercatDisturbanceBanner
+          hideAction={isContentLocked}
+          mentionLock={!isSerialOnlyMachinePage(currentPathname)}
+        />
         <div className="relative min-h-0 flex-1">
           <div
             className={`h-full overflow-y-auto transition-[opacity,filter] duration-150 ${
@@ -99,7 +105,9 @@ export function Topbar({ items, pathname }: TopbarProps) {
           >
             <Outlet />
           </div>
-          {isContentLocked && <EthercatDisconnectOverlay />}
+          {isContentLocked && (
+            <EthercatDisconnectOverlay pathname={currentPathname} />
+          )}
         </div>
       </div>
     </div>

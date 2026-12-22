@@ -108,6 +108,7 @@ async function setupMain() {
 describe("socketioStore multi-restart cleanup and reconnection", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     createdSockets.length = 0;
     navigateMock.mockReset();
     mockRouterState.location.pathname = "/_sidebar/machines/winder2/42/control";
@@ -201,6 +202,96 @@ describe("socketioStore multi-restart cleanup and reconnection", () => {
     }
   });
 
+  it("keeps machine pages locked after the backend was killed until OP is confirmed", async () => {
+    const { mainNamespaceStore, mainSocket, emitMachines } = await setupMain();
+    const emitState = (State: string) =>
+      mainSocket.emitLocal("event", {
+        name: "EthercatStateEvent",
+        data: { State },
+        ts: 1_700_000_100_000,
+      });
+    const notice = () =>
+      mainNamespaceStore.getState().lastEthercatDisconnectError;
+    emitMachines(true, 1_700_000_100_000);
+    emitState("op");
+
+    mainSocket.simulateServerDrop();
+    mainSocket.connect();
+    emitState("init");
+    expect(notice()).toMatchObject({
+      cause: "runtime_stopped",
+      recoveredToOp: false,
+    });
+
+    emitState("op");
+    expect(notice()?.recoveredToOp).toBe(false);
+    mainSocket.emitLocal("event", {
+      name: "EthercatFramesLostEvent",
+      data: {
+        total: 0,
+        last_consecutive: 0,
+        last_failed_at: null,
+        all_subdevices_operational: true,
+      },
+      ts: 1_700_000_102_000,
+    });
+    expect(notice()?.recoveredToOp).toBe(true);
+  });
+
+  it.each([
+    { reason: "EtherCAT never reached OP", state: "init", preop: false },
+    { reason: "PreOp is intentional", state: "op", preop: true },
+  ])(
+    "raises no notice on a backend restart when $reason",
+    async ({ state, preop }) => {
+      const { mainNamespaceStore, mainSocket, emitMachines } =
+        await setupMain();
+      emitMachines(true, 1_700_000_100_000);
+      mainSocket.emitLocal("event", {
+        name: "EthercatStateEvent",
+        data: { State: state },
+        ts: 1_700_000_100_000,
+      });
+      mainNamespaceStore.setState({ isIntentionalPreop: preop });
+      mainSocket.simulateServerDrop();
+      expect(
+        mainNamespaceStore.getState().lastEthercatDisconnectError,
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    { enabled: false, label: "clears", expectedCause: undefined },
+    { enabled: true, label: "keeps", expectedCause: "runtime_stopped" },
+  ])(
+    "$label the disturbance notice after a restart with EtherCAT enabled=$enabled",
+    async ({ enabled, expectedCause }) => {
+      const getEthercatEnabled = vi.fn(async () => ({
+        success: true,
+        enabled,
+      }));
+      const { mainNamespaceStore, mainSocket } = await setupMain();
+      vi.stubGlobal("troubleshoot", { getEthercatEnabled });
+      mainSocket.emitLocal("event", {
+        name: "EthercatDevicesEvent",
+        data: { Error: "EtherCAT connection lost." },
+        ts: 1_700_000_101_000,
+      });
+      mainSocket.simulateServerDrop();
+      expect(
+        mainNamespaceStore.getState().lastEthercatDisconnectError?.cause,
+      ).toBe("runtime_stopped");
+
+      mainSocket.connect();
+      await vi.waitFor(() => expect(getEthercatEnabled).toHaveBeenCalled());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        mainNamespaceStore.getState().lastEthercatDisconnectError?.cause,
+      ).toBe(expectedCause);
+    },
+  );
+
   it("guards redirects on Update (#1855), Troubleshoot, and blurred machine pages while redirecting on intentional PreOp", async () => {
     const {
       mainNamespaceStore,
@@ -238,6 +329,9 @@ describe("socketioStore multi-restart cleanup and reconnection", () => {
         false,
         false,
       ),
+    ).toBe(false);
+    expect(
+      shouldRedirectToEthercatOnMainDisconnect("/_sidebar/setup/manual", false),
     ).toBe(false);
     expect(
       shouldRedirectToEthercatOnMainDisconnect(

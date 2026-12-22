@@ -3,15 +3,20 @@ import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Alert } from "@/components/feedback/Alert";
 import { Icon } from "@/components/icons/Icon";
+import { MachineStandbyButton } from "@/components/feedback/MachineStandbyButton";
 import { TouchButton } from "@/components/touch/TouchButton";
 import {
   EthercatDisturbanceCause,
   FRAME_LOSS_IN_OP_MESSAGE,
+  TERMINAL_OUT_OF_OP_MESSAGE,
+  TERMINAL_OUT_OF_OP_TITLE,
 } from "@/client/ethercatDisconnectNotice";
 import { mainNamespaceStore, useMainNamespace } from "@/client/mainNamespace";
 import { useSocketioStore } from "@/client/socketioStore";
 import { restartBackend } from "@/helpers/troubleshoot_helpers";
+import { machineProperties } from "@/machines/properties";
 
+const MACHINE_ROUTE_PATTERN = /\/machines\/([^/]+)\/(\d+)(?:\/([^/]+))?/;
 const READ_ONLY_MACHINE_TABS = new Set(["manual", "graphs", "graph"]);
 
 export type EthercatDisturbancePhase =
@@ -39,19 +44,33 @@ export interface EthercatDisturbanceState {
   lastDisconnectTs: number | null;
 }
 
+export function isSerialOnlyMachine(slug: string | undefined): boolean {
+  return machineProperties.some(
+    (machine) => machine.slug === slug && machine.modbus_rtu === true,
+  );
+}
+
+export function isSerialOnlyMachinePage(pathname: string): boolean {
+  return isSerialOnlyMachine(pathname.match(MACHINE_ROUTE_PATTERN)?.[1]);
+}
+
 export function shouldLockMachinePageForEthercatDisconnect(
   pathname: string,
   isIntentionalPreop: boolean,
   hasOutOfOp: boolean,
+  runtimeLost: boolean,
 ): boolean {
   if (isIntentionalPreop || !hasOutOfOp) {
     return false;
   }
-  const match = pathname.match(/\/machines\/[^/]+\/\d+(?:\/([^/]+))?/);
+  const match = pathname.match(MACHINE_ROUTE_PATTERN);
   if (!match) {
     return false;
   }
-  const tab = match[1]?.toLowerCase();
+  if (isSerialOnlyMachine(match[1]) && !runtimeLost) {
+    return false;
+  }
+  const tab = match[3]?.toLowerCase();
   if (tab && READ_ONLY_MACHINE_TABS.has(tab)) {
     return false;
   }
@@ -122,7 +141,7 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
       ? "EtherCAT Link Drop (Cable / Connector)"
       : runtimeLost
         ? "EtherCAT Connection Lost"
-        : "EtherCAT Terminal Out of OP");
+        : TERMINAL_OUT_OF_OP_TITLE);
 
   const message =
     lastEthercatDisconnectError?.message ??
@@ -130,7 +149,7 @@ export function useEthercatDisturbanceState(): EthercatDisturbanceState {
       ? "Physical Ethernet link dropped. Check connectors and cabling."
       : runtimeLost
         ? "Backend connection lost. Waiting for automatic reconnection."
-        : "One or more EtherCAT terminals left OP. Active machines switched to Standby / Heat.");
+        : TERMINAL_OUT_OF_OP_MESSAGE);
 
   return {
     phase,
@@ -181,8 +200,10 @@ function useEthercatReconnectAction() {
 
 export function EthercatDisturbanceBanner({
   hideAction = false,
+  mentionLock = true,
 }: {
   hideAction?: boolean;
+  mentionLock?: boolean;
 } = {}) {
   const state = useEthercatDisturbanceState();
   const { isReconnecting, handleReconnect } = useEthercatReconnectAction();
@@ -247,10 +268,8 @@ export function EthercatDisturbanceBanner({
           ? "Searching for EtherCAT terminals. Check cable and machine power."
           : "EtherCAT terminals found. Initializing bus to OP..."
         : carrierDown
-          ? "Waiting for automatic reconnection. Machine controls stay locked until all terminals return to OP."
-          : noticeCause === "frame_loss"
-            ? "Recovering EtherCAT terminals to OP; machine controls stay locked."
-            : "Link restored. Recovering EtherCAT terminals to OP; machine controls stay locked.";
+          ? `Waiting for automatic reconnection.${mentionLock ? " Machine controls stay locked until all terminals return to OP." : ""}`
+          : `${noticeCause === "link_drop" ? "Link restored. " : ""}Recovering EtherCAT terminals to OP${mentionLock ? "; machine controls stay locked." : "."}`;
 
   return (
     <div className="mx-6 mt-4 shrink-0">
@@ -290,15 +309,17 @@ export function EthercatDisturbanceBanner({
   );
 }
 
-export function EthercatDisconnectOverlay() {
-  const { isDisconnectedCause, phase } = useEthercatDisturbanceState();
+export function EthercatDisconnectOverlay({ pathname }: { pathname: string }) {
+  const { isDisconnectedCause, phase, runtimeLost } =
+    useEthercatDisturbanceState();
   const { isReconnecting, handleReconnect } = useEthercatReconnectAction();
   const router = useRouter();
+  const machineRoute = pathname.match(MACHINE_ROUTE_PATTERN);
 
   const isRestartingOrWaiting = phase === "restarting" || phase === "searching";
   const heading = isDisconnectedCause
     ? "EtherCAT Connection Interrupted"
-    : "EtherCAT Terminal Out of OP";
+    : TERMINAL_OUT_OF_OP_TITLE;
 
   const description = isRestartingOrWaiting
     ? "Machine controls remain locked while EtherCAT reconnects automatically (machines reset to Standby). Check cable and machine power, or press Reconnect."
@@ -309,7 +330,7 @@ export function EthercatDisconnectOverlay() {
       data-testid="ethercat-disconnect-overlay"
       className="absolute inset-0 z-30 flex items-center justify-center bg-white/55 p-6"
     >
-      <div className="w-full max-w-md rounded-lg border border-neutral-200 bg-white p-6 shadow-lg">
+      <div className="w-full max-w-lg rounded-lg border border-neutral-200 bg-white p-6 shadow-lg">
         <div className="flex items-center gap-2 text-lg leading-none font-semibold text-neutral-900">
           <Icon
             name={isDisconnectedCause ? "lu:Unplug" : "lu:TriangleAlert"}
@@ -321,6 +342,13 @@ export function EthercatDisconnectOverlay() {
           {description}
         </p>
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+          {machineRoute && (
+            <MachineStandbyButton
+              slug={machineRoute[1]}
+              serial={Number(machineRoute[2])}
+              runtimeLost={runtimeLost}
+            />
+          )}
           <TouchButton
             variant="outline"
             icon="lu:MessageSquareWarning"

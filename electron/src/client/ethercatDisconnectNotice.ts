@@ -56,6 +56,9 @@ export const FRAME_LOSS_IN_OP_MESSAGE =
   "EtherCAT frame losses detected while link stayed up (bus remained in OP).";
 const FRAME_LOSS_OUT_OF_OP_MESSAGE =
   "EtherCAT frame losses detected while link stayed up. Active machines switched to Standby / Heat.";
+export const TERMINAL_OUT_OF_OP_TITLE = "EtherCAT Terminal Out of OP";
+export const TERMINAL_OUT_OF_OP_MESSAGE =
+  "One or more EtherCAT terminals left OP. Active machines switched to Standby / Heat.";
 
 export function resolveEthercatDisconnectNotice(
   current: EthercatDisconnectError | null,
@@ -73,7 +76,10 @@ export function resolveEthercatDisconnectNotice(
       const message = isLinkDrop
         ? "Link dropped (> 30 s or power-cycle). Restarting EtherCAT session; machines reset to Standby."
         : event.message;
-      const shouldToast = current === null || current.recoveredToOp;
+      const shouldToast =
+        current === null ||
+        current.recoveredToOp ||
+        current.cause === "frame_loss";
       return {
         next: {
           cause: "runtime_stopped",
@@ -135,8 +141,8 @@ export function resolveEthercatDisconnectNotice(
         return { next: current };
       }
 
-      const prevLinkDrops = prev?.link_drops_total ?? 0;
-      const prevTotal = prev?.total ?? 0;
+      const prevLinkDrops = prev?.link_drops_total ?? payload.link_drops_total;
+      const prevTotal = prev?.total ?? payload.total;
       const prevCarrierDown = prev?.carrier_down ?? false;
       const prevAllOp = prev?.all_subdevices_operational ?? false;
 
@@ -170,10 +176,21 @@ export function resolveEthercatDisconnectNotice(
       }
 
       if (frameLossTriggered) {
+        const hasLostFrames =
+          payload.total > prevTotal || current?.title === FRAME_LOSS_TITLE;
+        const title = hasLostFrames
+          ? FRAME_LOSS_TITLE
+          : TERMINAL_OUT_OF_OP_TITLE;
         const message = isOperationalNow
           ? FRAME_LOSS_IN_OP_MESSAGE
-          : FRAME_LOSS_OUT_OF_OP_MESSAGE;
-        const shouldToast = current === null || current.recoveredToOp;
+          : hasLostFrames
+            ? FRAME_LOSS_OUT_OF_OP_MESSAGE
+            : TERMINAL_OUT_OF_OP_MESSAGE;
+        const isOngoingInOpFrameLoss =
+          isOperationalNow && current?.cause === "frame_loss";
+        const shouldToast =
+          current === null ||
+          (current.recoveredToOp && !isOngoingInOpFrameLoss);
         if (
           current &&
           current.cause === "link_drop" &&
@@ -191,14 +208,12 @@ export function resolveEthercatDisconnectNotice(
         return {
           next: {
             cause: "frame_loss",
-            title: FRAME_LOSS_TITLE,
+            title,
             message,
             ts,
             recoveredToOp: isOperationalNow,
           },
-          toast: shouldToast
-            ? { title: FRAME_LOSS_TITLE, description: message }
-            : undefined,
+          toast: shouldToast ? { title, description: message } : undefined,
         };
       }
 
@@ -216,7 +231,7 @@ export function resolveEthercatDisconnectNotice(
           next: {
             ...current,
             message:
-              current.cause === "frame_loss"
+              current.title === FRAME_LOSS_TITLE
                 ? FRAME_LOSS_OUT_OF_OP_MESSAGE
                 : current.message,
             recoveredToOp: false,

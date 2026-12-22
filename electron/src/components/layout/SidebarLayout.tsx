@@ -16,7 +16,10 @@ import { Fragment, useEffect } from "react";
 import React from "react";
 import { Icon, IconName } from "../icons/Icon";
 import { useMainNamespace } from "@/client/mainNamespace";
-import { useEthercatDisturbanceState } from "@/components/feedback/EthercatDisturbanceBanner";
+import {
+  isSerialOnlyMachine,
+  useEthercatDisturbanceState,
+} from "@/components/feedback/EthercatDisturbanceBanner";
 
 type SidebarItemContent = {
   link: string;
@@ -95,7 +98,8 @@ export function SidebarLayout() {
     ethercatInterfaceDiscovery,
     isIntentionalPreop,
   } = useMainNamespace();
-  const { hasOutOfOp, isDisconnectedCause } = useEthercatDisturbanceState();
+  const { hasOutOfOp, isDisconnectedCause, runtimeLost } =
+    useEthercatDisturbanceState();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
 
   // Machine connection guard: redirect to setup if selected machine genuinely disappears
@@ -167,14 +171,20 @@ export function SidebarLayout() {
     : undefined;
 
   const items: SidebarItemContent[] = [
-    ...sidebarMachines.map((machine) => ({
-      link: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}/control`,
-      activeLink: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}`,
-      title: machine.name,
-      icon: machine.icon,
-      statusLabel: machineStatusLabel,
-      statusIcon: machineStatusIcon,
-    })),
+    ...sidebarMachines.map((machine) => {
+      const isAvailable =
+        machines.length > 0 &&
+        !runtimeLost &&
+        isSerialOnlyMachine(machine.slug);
+      return {
+        link: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}/control`,
+        activeLink: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}`,
+        title: machine.name,
+        icon: machine.icon,
+        statusLabel: isAvailable ? undefined : machineStatusLabel,
+        statusIcon: isAvailable ? undefined : machineStatusIcon,
+      };
+    }),
     ...erroredMachines.map(
       (machine): SidebarItemContent => ({
         link: "/_sidebar/setup/machines",

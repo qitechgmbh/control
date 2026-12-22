@@ -71,6 +71,7 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
     expect(toastErrorMock).toHaveBeenCalledWith("EtherCAT Connection Lost", {
       description: errorMessage,
       duration: 15000,
+      id: "ethercat-disturbance",
     });
 
     // Simulate /main disconnect transient reset
@@ -392,6 +393,174 @@ describe("mainMessageHandler disconnect & disturbance tracking", () => {
       cause: "link_drop",
       recoveredToOp: true,
     });
+    cleanup();
+  });
+
+  it("treats counters of the first snapshot after a UI reconnect as baseline", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    const pastCounters = {
+      total: 3,
+      last_consecutive: 3,
+      last_failed_at: TS - 60_000,
+      frame_losses_total: 1,
+      link_drops_total: 1,
+      all_subdevices_operational: true,
+    };
+    handler(framesLostEvent(pastCounters));
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    expect(store.getState().lastEthercatDisconnectError).toBeNull();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+
+    handler(
+      framesLostEvent({
+        ...pastCounters,
+        total: 4,
+        link_drops_total: 2,
+        carrier_down: true,
+        all_subdevices_operational: false,
+      }),
+    );
+    expect(store.getState().lastEthercatDisconnectError?.cause).toBe(
+      "link_drop",
+    );
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it("reports a link that is down in the first snapshot", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    handler(
+      framesLostEvent({ total: 3, link_drops_total: 1, carrier_down: true }),
+    );
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      cause: "link_drop",
+      recoveredToOp: false,
+    });
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
+
+  it("toasts once for repeated in-OP frame losses and again when terminals leave OP", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    handler(framesLostEvent({ all_subdevices_operational: true }));
+    for (let total = 1; total <= 10; total++) {
+      handler(
+        framesLostEvent(
+          {
+            total,
+            last_consecutive: 1,
+            frame_losses_total: total,
+            all_subdevices_operational: true,
+          },
+          TS + total,
+        ),
+      );
+    }
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(store.getState().lastEthercatDisconnectError?.ts).toBe(TS + 10);
+
+    handler(framesLostEvent({ total: 11, frame_losses_total: 11 }, TS + 11));
+    expect(toastErrorMock).toHaveBeenCalledTimes(2);
+    expect(store.getState().lastEthercatDisconnectError?.recoveredToOp).toBe(
+      false,
+    );
+    cleanup();
+  });
+
+  it("names a terminal that left OP without lost frames", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    handler(framesLostEvent({ total: 3, all_subdevices_operational: true }));
+    handler(framesLostEvent({ total: 3 }, TS + 1));
+    expect(store.getState().lastEthercatDisconnectError).toMatchObject({
+      title: "EtherCAT Terminal Out of OP",
+      recoveredToOp: false,
+    });
+    expect(toastErrorMock.mock.calls[0][0]).toBe("EtherCAT Terminal Out of OP");
+
+    handler(
+      framesLostEvent({ total: 3, all_subdevices_operational: true }, TS + 2),
+    );
+    expect(store.getState().lastEthercatDisconnectError?.recoveredToOp).toBe(
+      true,
+    );
+    cleanup();
+  });
+
+  it("does not recover on OP while the link is down", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    handler(
+      framesLostEvent({ carrier_down: true, all_subdevices_operational: true }),
+    );
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    expect(store.getState().lastEthercatDisconnectError?.recoveredToOp).toBe(
+      false,
+    );
+    cleanup();
+  });
+
+  it("replaces the frame loss toast with the runtime loss and keeps every machine", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    const machines = [1, 2, 3].map((serial) => ({
+      machine_identification_unique: {
+        machine_identification: { vendor: 1, machine: 2 },
+        serial,
+      },
+      error: null,
+    }));
+    const emitMachines = (remaining: typeof machines) =>
+      handler({
+        name: "MachinesEvent",
+        data: { machines: remaining },
+        ts: TS,
+      });
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    emitMachines(machines);
+    handler(framesLostEvent({ all_subdevices_operational: true }));
+
+    handler(framesLostEvent({ all_subdevices_operational: false }));
+    handler({
+      name: "EthercatDevicesEvent",
+      data: {
+        Error: "EtherCAT connection lost. Restarting backend automatically.",
+      },
+      ts: TS,
+    });
+    handler({ name: "EthercatStateEvent", data: { State: "lost" }, ts: TS });
+    emitMachines(machines.slice(1));
+    emitMachines(machines.slice(2));
+    emitMachines([]);
+
+    expect(toastErrorMock).toHaveBeenLastCalledWith(
+      "EtherCAT Connection Lost",
+      expect.anything(),
+    );
+    expect(
+      new Set(toastErrorMock.mock.calls.map(([, options]) => options.id)),
+    ).toEqual(new Set(["ethercat-disturbance"]));
+    expect(store.getState().lastConnectedMachines).toEqual(machines);
+    cleanup();
+  });
+
+  it("drops a machine that is removed while EtherCAT is healthy", async () => {
+    const { store, handler, cleanup } = await setupHandler();
+    const machines = [1, 2].map((serial) => ({
+      machine_identification_unique: {
+        machine_identification: { vendor: 1, machine: 2 },
+        serial,
+      },
+      error: null,
+    }));
+    handler({ name: "EthercatStateEvent", data: { State: "op" }, ts: TS });
+    handler({ name: "MachinesEvent", data: { machines }, ts: TS });
+    handler({
+      name: "MachinesEvent",
+      data: { machines: machines.slice(1) },
+      ts: TS,
+    });
+    expect(store.getState().lastConnectedMachines).toEqual(machines.slice(1));
     cleanup();
   });
 });

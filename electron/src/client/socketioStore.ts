@@ -8,14 +8,18 @@ import { z } from "zod";
 import { toastError, toastZodError } from "@/components/feedback/Toast";
 import { MachineIdentificationUnique } from "@/machines/types";
 import { FPS_30 } from "@/lib/constants";
-import { mainNamespaceStore } from "./mainNamespace";
+import {
+  clearDisturbanceNoticeIfEthercatDisabled,
+  mainNamespaceStore,
+} from "./mainNamespace";
+import { resolveEthercatDisconnectNotice } from "./ethercatDisconnectNotice";
 import { router } from "@/routes/router";
 import { useUpdateStore } from "@/stores/updateStore";
 
 /**
  * Returns whether a `/main` Socket.IO disconnect should redirect to Setup -> EtherCat.
  * Keeps the user on the Update flow while an update is active or an update route is open (#1855),
- * on Troubleshoot (e.g. during log export), and on blurred machine pages during unintended disconnects.
+ * on Troubleshoot (e.g. during log export), on the setup manual, and on blurred machine pages during unintended disconnects.
  */
 export function shouldRedirectToEthercatOnMainDisconnect(
   pathname: string,
@@ -27,7 +31,8 @@ export function shouldRedirectToEthercatOnMainDisconnect(
   }
   if (
     pathname.startsWith("/_sidebar/setup/update") ||
-    pathname.startsWith("/_sidebar/setup/troubleshoot")
+    pathname.startsWith("/_sidebar/setup/troubleshoot") ||
+    pathname.startsWith("/_sidebar/setup/manual")
   ) {
     return false;
   }
@@ -35,6 +40,33 @@ export function shouldRedirectToEthercatOnMainDisconnect(
     return false;
   }
   return true;
+}
+
+/**
+ * A killed backend sends no `Error` event. Without a notice, machine pages would unlock with stale
+ * values as soon as `/main` reconnects, before the bus is back in OP.
+ */
+function resolveNoticeOnBackendLoss() {
+  const {
+    lastEthercatDisconnectError: notice,
+    ethercatState,
+    lastConnectedMachines,
+    isIntentionalPreop,
+  } = mainNamespaceStore.getState();
+  const hasActiveNotice = notice !== null && !notice.recoveredToOp;
+  if (
+    hasActiveNotice ||
+    isIntentionalPreop ||
+    lastConnectedMachines.length === 0 ||
+    ethercatState?.data.State.toLowerCase() !== "op"
+  ) {
+    return notice;
+  }
+  return resolveEthercatDisconnectNotice(notice, {
+    kind: "devices_error",
+    message: "Backend connection lost. Waiting for automatic reconnection.",
+    ts: Date.now(),
+  }).next;
 }
 
 /**
@@ -433,6 +465,7 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
             s.backendConnected = true;
           }),
         );
+        void clearDisturbanceNoticeIfEthercatDisabled();
       }
     };
 
@@ -444,6 +477,7 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
       if (namespace_path === "/main") {
         resetStore();
         mainNamespaceStore.setState({
+          lastEthercatDisconnectError: resolveNoticeOnBackendLoss(),
           ethercatDevices: null,
           ethercatState: null,
           ethercatFramesLost: null,

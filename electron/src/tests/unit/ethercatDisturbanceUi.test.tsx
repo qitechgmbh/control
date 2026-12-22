@@ -1,8 +1,18 @@
 import React from "react";
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 const navigateMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const route = vi.hoisted(() => ({
+  pathname: "/_sidebar/machines/extruder3/7/control",
+}));
 const restartBackendMock = vi.hoisted(() =>
   vi.fn(async () => ({ success: true })),
 );
@@ -11,8 +21,25 @@ vi.mock("@/routes/router", () => ({ router: { navigate: navigateMock } }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
-  return { ...actual, useRouter: () => ({ navigate: navigateMock }) };
+  return {
+    ...actual,
+    useRouter: () => ({ navigate: navigateMock }),
+    useRouterState: ({
+      select,
+    }: {
+      select: (state: { location: { pathname: string } }) => unknown;
+    }) => select({ location: { pathname: route.pathname } }),
+    Outlet: () => <button>Extrude</button>,
+  };
 });
+vi.mock("sonner", () => ({ toast: toastMock }));
+vi.mock("@/components/layout/SidebarLayout", () => ({
+  useSidebarlessWidth: () => 800,
+}));
+vi.mock("@/components/layout/BackButton", () => ({ BackButton: () => null }));
+vi.mock("@/components/layout/FullscreenButton", () => ({
+  FullscreenButton: () => null,
+}));
 vi.mock("@/helpers/troubleshoot_helpers", () => ({
   restartBackend: restartBackendMock,
 }));
@@ -26,6 +53,7 @@ import {
 import type { EthercatFramesLostSummary } from "@/client/ethercatDisconnectNotice";
 import { mainNamespaceStore } from "@/client/mainNamespace";
 import { useSocketioStore } from "@/client/socketioStore";
+import { Topbar } from "@/components/layout/Topbar";
 
 const TS = 1_700_000_000_000;
 
@@ -81,14 +109,31 @@ describe("shouldLockMachinePageForEthercatDisconnect", () => {
     ["/_sidebar/setup/ethercat", false, true, false],
     ["/_sidebar/machines/winder2/12345/control", false, false, false],
     ["/_sidebar/machines/winder2/12345/control", true, true, false],
+    ["/_sidebar/machines/laser1/7/control", false, true, false],
   ])(
     "%s (preop=%s, outOfOp=%s) -> %s",
     (pathname, preop, outOfOp, expected) => {
       expect(
-        shouldLockMachinePageForEthercatDisconnect(pathname, preop, outOfOp),
+        shouldLockMachinePageForEthercatDisconnect(
+          pathname,
+          preop,
+          outOfOp,
+          false,
+        ),
       ).toBe(expected);
     },
   );
+
+  it("locks a serial machine when the runtime itself is lost", () => {
+    expect(
+      shouldLockMachinePageForEthercatDisconnect(
+        "/_sidebar/machines/laser1/7/control",
+        false,
+        true,
+        true,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
@@ -104,11 +149,11 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
 
     mainNamespaceStore.setState({ ethercatFramesLost: null });
     function LockProbe() {
-      const { isIntentionalPreop, hasOutOfOp, phase } =
+      const { isIntentionalPreop, hasOutOfOp, runtimeLost, phase } =
         useEthercatDisturbanceState();
       return (
         <div data-testid="lock-probe">
-          {`${phase}:${String(shouldLockMachinePageForEthercatDisconnect("/_sidebar/machines/winder2/12345/control", isIntentionalPreop, hasOutOfOp))}`}
+          {`${phase}:${String(shouldLockMachinePageForEthercatDisconnect("/_sidebar/machines/winder2/12345/control", isIntentionalPreop, hasOutOfOp, runtimeLost))}`}
         </div>
       );
     }
@@ -141,7 +186,7 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     render(
       <>
         <EthercatDisturbanceBanner />
-        <EthercatDisconnectOverlay />
+        <EthercatDisconnectOverlay pathname={route.pathname} />
       </>,
     );
     expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -234,7 +279,7 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
     const { rerender } = render(
       <>
         <EthercatDisturbanceBanner hideAction={true} />
-        <EthercatDisconnectOverlay />
+        <EthercatDisconnectOverlay pathname={route.pathname} />
       </>,
     );
     expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -350,5 +395,158 @@ describe("EthercatDisturbanceBanner and EthercatDisconnectOverlay", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Link restored\./)).not.toBeInTheDocument();
+  });
+});
+
+describe("Standby on a locked machine page", () => {
+  const fetchMock = vi.fn();
+
+  function connectMachine(slug: string, machine: number) {
+    route.pathname = `/_sidebar/machines/${slug}/7/control`;
+    const machines = [
+      {
+        machine_identification_unique: {
+          machine_identification: { vendor: 1, machine },
+          serial: 7,
+        },
+        error: null,
+      },
+    ];
+    mainNamespaceStore.setState({
+      machines: { name: "MachinesEvent", data: { machines }, ts: TS },
+      lastConnectedMachines: machines,
+    });
+  }
+
+  beforeEach(() => {
+    resetStores();
+    toastMock.success.mockReset();
+    toastMock.error.mockReset();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () =>
+      Response.json({ success: true, error: null }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mainNamespaceStore.setState({
+      ethercatFramesLost: makeFramesLost({ all_subdevices_operational: false }),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["winder2", 0x0002, { SetMode: "Standby" }],
+    ["winder2_7031", 0x0062, { SetMode: "Standby" }],
+    ["extruder2", 0x0004, { SetExtruderMode: "Standby" }],
+    ["extruder3", 0x0016, { SetExtruderMode: "Standby" }],
+    ["aquapath1", 0x0009, { SetAquaPathMode: "Standby" }],
+    ["aquapath2", 0x000b, { SetAquaPathMode: "Standby" }],
+  ])("sends the %s standby mutation", async (slug, machine, data) => {
+    connectMachine(slug, machine);
+    render(<Topbar pathname="" items={[]} />);
+
+    expect(screen.getByText("Extrude").closest("[inert]")).not.toBeNull();
+    const standby = screen.getByRole("button", { name: "Standby" });
+    expect(standby.closest("[inert]")).toBeNull();
+    fireEvent.click(standby);
+
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith("Standby mode set"),
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      machine_identification_unique: {
+        machine_identification: { vendor: 1, machine },
+        serial: 7,
+      },
+      data,
+    });
+  });
+
+  it("disables Standby while the backend is disconnected", () => {
+    connectMachine("extruder3", 0x0016);
+    useSocketioStore.setState({ backendConnected: false });
+    render(<Topbar pathname="" items={[]} />);
+    expect(screen.getByRole("button", { name: "Standby" })).toBeDisabled();
+  });
+
+  it("reports a failed request instead of success", async () => {
+    connectMachine("extruder3", 0x0016);
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<Topbar pathname="" items={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Standby" }));
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith("Standby failed"),
+    );
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Standby" })).toBeEnabled();
+  });
+
+  it("reports a request the backend refused", async () => {
+    connectMachine("extruder3", 0x0016);
+    fetchMock.mockImplementation(async () =>
+      Response.json({ success: false, error: "machine not found" }),
+    );
+    render(<Topbar pathname="" items={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Standby" }));
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith("Standby failed"),
+    );
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it("targets the machine of the open page only", async () => {
+    connectMachine("winder2", 0x0002);
+    const entry = (machine: number, serial: number, error: string | null) => ({
+      machine_identification_unique: {
+        machine_identification: { vendor: 1, machine },
+        serial,
+      },
+      error,
+    });
+    mainNamespaceStore.setState({
+      machines: {
+        name: "MachinesEvent",
+        data: {
+          machines: [
+            entry(0x0002, 8, null),
+            entry(0x0016, 7, null),
+            entry(0x0002, 7, "failed to build"),
+            entry(0x0002, 7, null),
+          ],
+        },
+        ts: TS,
+      },
+    });
+    const { unmount } = render(<Topbar pathname="" items={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Standby" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(
+      JSON.parse(fetchMock.mock.calls[0][1].body).machine_identification_unique,
+    ).toEqual(entry(0x0002, 7, null).machine_identification_unique);
+    unmount();
+
+    mainNamespaceStore.setState({
+      machines: {
+        name: "MachinesEvent",
+        data: { machines: [entry(0x0002, 7, "failed to build")] },
+        ts: TS,
+      },
+    });
+    render(<Topbar pathname="" items={[]} />);
+    expect(screen.getByRole("button", { name: "Standby" })).toBeDisabled();
+  });
+
+  it("keeps a serial laser page unlocked during an EtherCAT fault", () => {
+    connectMachine("laser1", 0x0006);
+    render(<Topbar pathname="" items={[]} />);
+    expect(screen.getByText("Extrude").closest("[inert]")).toBeNull();
+    expect(
+      screen.queryByTestId("ethercat-disconnect-overlay"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText(/controls stay locked/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Link restored/)).not.toBeInTheDocument();
   });
 });

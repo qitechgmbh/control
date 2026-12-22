@@ -22,6 +22,9 @@ import { rustEnum } from "@/lib/types";
 import { toast } from "sonner";
 import { resolveEthercatDisconnectNotice } from "./ethercatDisconnectNotice";
 import { recordEthercatFramesLostEvent } from "./ethercatFramesLostHistory";
+import { getEthercatEnabled } from "@/helpers/troubleshoot_helpers";
+
+const DISTURBANCE_TOAST_ID = "ethercat-disturbance";
 
 export type EthercatDevices = z.infer<typeof ethercatDevicesSchema>;
 export const ethercatDevicesSchema = z.object({
@@ -236,6 +239,7 @@ export function mainMessageHandler(
           toast.error(resolution.toast.title, {
             description: resolution.toast.description,
             duration: 15000,
+            id: DISTURBANCE_TOAST_ID,
           });
         }
         store.setState((state) => ({
@@ -284,6 +288,7 @@ export function mainMessageHandler(
           toast.error(resolution.toast.title, {
             description: resolution.toast.description,
             duration: 15000,
+            id: DISTURBANCE_TOAST_ID,
           });
         }
         store.setState((state) => ({
@@ -336,7 +341,7 @@ export function mainMessageHandler(
           ...state,
           machines: validatedEvent,
           lastConnectedMachines:
-            validNewMachines.length > 0
+            validNewMachines.length > 0 && !state.ethercatDevices?.data.Error
               ? validNewMachines
               : state.lastConnectedMachines,
         }));
@@ -367,6 +372,13 @@ export function mainMessageHandler(
 
 export const mainNamespaceStore: StoreApi<MainNamespaceStore> =
   createMainNamespaceStore();
+
+export async function clearDisturbanceNoticeIfEthercatDisabled(): Promise<void> {
+  const result = await getEthercatEnabled();
+  if (result.success && result.enabled === false) {
+    mainNamespaceStore.setState({ lastEthercatDisconnectError: null });
+  }
+}
 
 export const mainMessageHandlerInstance: EventHandler = mainMessageHandler(
   mainNamespaceStore,
