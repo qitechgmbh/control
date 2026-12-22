@@ -165,7 +165,8 @@ export class DatasetBuilder {
       borderDash: target.dash ?? [5, 5],
       pointRadius: 0,
       pointHitRadius: 0,
-      stepped: "after",
+      // A setpoint holds until the next one: "before" keeps the old value up to the new point.
+      stepped: "before",
       hidden: !target.visible,
       parsing: false,
     } as LineDataset;

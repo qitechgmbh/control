@@ -20,6 +20,9 @@ const LIVE_REFRESH_MIN_MS = 1_000;
 const FULL_LOAD_MIN_INTERVAL_MS = 120;
 /** Back-off after a failed request. */
 const ERROR_BACKOFF_MS = 5_000;
+/** Bucket widths used to find the first recorded sample: first the hour, then the second. */
+const PROBE_COARSE_MS = 3_600_000;
+const PROBE_FINE_MS = 1_000;
 
 export type HistoryNames = {
   measurements: string[];
@@ -46,6 +49,9 @@ export class HistoryLoader {
   private lastFullLoadAt = 0;
   private lastLiveLoadAt = 0;
   private errorUntil = 0;
+  private probe: AbortController | null = null;
+  private probeRetryAt = 0;
+  private first: number | null = null;
 
   /** Incremented whenever the loaded data changes. */
   version = 0;
@@ -61,6 +67,8 @@ export class HistoryLoader {
   dispose() {
     this.inflight?.abort();
     this.inflight = null;
+    this.probe?.abort();
+    this.probe = null;
   }
 
   measurement(name: string): BucketSeries | undefined {
@@ -75,15 +83,64 @@ export class HistoryLoader {
     return this.loaded?.bucketMs ?? null;
   }
 
-  /** Earliest loaded measurement timestamp, used to fit "Show All" to the data. */
-  earliest(): number | null {
-    let earliest: number | null = null;
-    this.loaded?.measurements.forEach((s) => {
-      if (s.t.length && (earliest === null || s.t[0] < earliest)) {
-        earliest = s.t[0];
+  /**
+   * Start of the recorded data within the retention, used to fit "Show All" to it. Looked up
+   * once in the database, because the loaded range says nothing about older data. Until the
+   * answer is there (then `onChange` runs) it is the start of the loaded data.
+   */
+  firstRecorded(now: number): number | null {
+    if (
+      this.first === null &&
+      !this.probe &&
+      now >= this.probeRetryAt &&
+      this.names.measurements.length > 0
+    ) {
+      void this.probeFirst(now);
+    }
+    return this.first ?? earliestOf(this.loaded?.measurements.values() ?? []);
+  }
+
+  private async probeFirst(now: number) {
+    const controller = new AbortController();
+    this.probe = controller;
+    const find = async (from: number, to: number, bucketMs: number) => {
+      const response = await fetchHistory(
+        {
+          machine: this.machine,
+          measurements: this.names.measurements,
+          targets: [],
+          from,
+          to,
+          bucketMs,
+        },
+        controller.signal,
+      );
+      return earliestOf(Object.values(response.measurements));
+    };
+
+    try {
+      const oldest = now - HISTORY_RETENTION_MS;
+      const coarse = await find(oldest, now, PROBE_COARSE_MS);
+      if (coarse !== null) {
+        const hour = Math.floor(coarse / PROBE_COARSE_MS) * PROBE_COARSE_MS;
+        const fine = await find(
+          Math.max(oldest, hour),
+          hour + PROBE_COARSE_MS,
+          PROBE_FINE_MS,
+        );
+        if (controller.signal.aborted) return;
+        this.first = fine ?? hour;
       }
-    });
-    return earliest;
+    } catch {
+      // The regular loads report database errors; here only try again later.
+    } finally {
+      if (this.probe === controller) {
+        this.probe = null;
+        // Nothing recorded yet or an error.
+        this.probeRetryAt = Date.now() + ERROR_BACKOFF_MS;
+        if (this.first !== null) this.onChange();
+      }
+    }
   }
 
   /**
@@ -220,6 +277,14 @@ export class HistoryLoader {
       }
     }
   }
+}
+
+function earliestOf(series: Iterable<HistorySeries>): number | null {
+  let earliest: number | null = null;
+  for (const { t } of series) {
+    if (t.length && (earliest === null || t[0] < earliest)) earliest = t[0];
+  }
+  return earliest;
 }
 
 /** Replace everything at or after `from` in `old` with `fresh` (all columns). */
