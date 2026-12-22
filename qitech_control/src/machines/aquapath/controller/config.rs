@@ -54,6 +54,11 @@ pub struct ControllerConfig {
     /// start, and how long the pump keeps circulating after the heater stops.
     pub thermal_flow_settle_duration: Duration,
     pub heating_element_power: f64,
+    /// Heat the loop loses per °C above `heat_loss_ambient`, in W. Fitted to a heat-up of
+    /// a real Aquapath (about 17), rounded down so that better insulation does not make
+    /// it overshoot.
+    pub heat_loss_per_degree: f64,
+    pub heat_loss_ambient: ThermodynamicTemperature,
     /// One heating cycle: the heater gets one on/off pulse per period. The relay is
     /// mechanical, so this sets how often it switches (twice per period).
     pub heating_pwm_period: Duration,
@@ -74,6 +79,15 @@ pub struct ControllerConfig {
     pub cooling: CoolingRampConfig,
 }
 
+impl ControllerConfig {
+    /// Estimated share of the heater power that holds `target` against the losses.
+    pub fn holding_duty(&self, target: ThermodynamicTemperature) -> f64 {
+        let above_ambient =
+            target.get::<degree_celsius>() - self.heat_loss_ambient.get::<degree_celsius>();
+        (above_ambient * self.heat_loss_per_degree / self.heating_element_power).clamp(0.0, 1.0)
+    }
+}
+
 impl Default for ControllerConfig {
     fn default() -> Self {
         Self {
@@ -82,6 +96,8 @@ impl Default for ControllerConfig {
             low_flow_grace_period: Duration::from_secs(5),
             thermal_flow_settle_duration: Duration::from_secs(10),
             heating_element_power: 700.0,
+            heat_loss_per_degree: 12.0,
+            heat_loss_ambient: ThermodynamicTemperature::new::<degree_celsius>(20.0),
             heating_pwm_period: Duration::from_secs(120),
             heating_min_switch_time: Duration::from_secs(15),
             relay_min_on_time: Duration::from_secs(5),

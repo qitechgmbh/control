@@ -8,6 +8,9 @@ use super::config::PidGains;
 use super::io::DwellRelay;
 use super::timing::Timer;
 
+/// In °C. Keeps the integral from building up while the water is still far from target.
+const INTEGRAL_ERROR_LIMIT: f64 = 1.0;
+
 /// One heating cycle: a single pulse, and the error averaged over the whole cycle.
 struct Window {
     start: Instant,
@@ -40,7 +43,8 @@ impl HeaterController {
     pub fn new(relay: Option<DwellRelay>, gains: PidGains) -> Self {
         Self {
             relay,
-            pid: PidController::new(gains.kp, gains.ki, gains.kd),
+            pid: PidController::new(gains.kp, gains.ki, gains.kd)
+                .with_integral_error_limit(INTEGRAL_ERROR_LIMIT),
             window: None,
             window_error: None,
             last_active: Timer::default(),
@@ -115,7 +119,17 @@ impl HeaterController {
     }
 
     /// Regulates towards the target and books the energy.
-    pub fn drive(&mut self, error: f64, now: Instant, dt: f64, config: &ControllerConfig) {
+    ///
+    /// `holding_duty` is the estimated duty that holds the target. The PID only corrects
+    /// it, so the loop does not sag while the integral builds up from zero.
+    pub fn drive(
+        &mut self,
+        error: f64,
+        holding_duty: f64,
+        now: Instant,
+        dt: f64,
+        config: &ControllerConfig,
+    ) {
         let period = config.heating_pwm_period;
 
         if let Some(window) = &mut self.window {
@@ -132,7 +146,7 @@ impl HeaterController {
             .as_ref()
             .is_some_and(|window| now.duration_since(window.start) < period);
         if !running {
-            self.start_window(error, now, config);
+            self.start_window(error, holding_duty, now, config);
         }
 
         let on = self
@@ -148,16 +162,26 @@ impl HeaterController {
     }
 
     /// Closes the finished cycle, if any, and decides the next pulse.
-    fn start_window(&mut self, error: f64, now: Instant, config: &ControllerConfig) {
+    fn start_window(
+        &mut self,
+        error: f64,
+        holding_duty: f64,
+        now: Instant,
+        config: &ControllerConfig,
+    ) {
         self.window_error = self
             .window
             .as_ref()
             .filter(|window| window.sampled_secs > 0.0)
             .map(|window| window.error_sum / window.sampled_secs);
 
-        let duty =
-            self.pid
-                .update_with_antiwindup(self.window_error.unwrap_or(error), now, 0.0, 1.0);
+        let correction = self.pid.update_with_antiwindup(
+            self.window_error.unwrap_or(error),
+            now,
+            -holding_duty,
+            1.0 - holding_duty,
+        );
+        let duty = holding_duty + correction;
         let duty = if duty.is_finite() { duty } else { 0.0 };
 
         self.window = Some(Window {
@@ -233,7 +257,7 @@ mod tests {
 
         // Far below target: an installed heater would switch on at full power here.
         let now = start + Duration::from_secs(60);
-        heater.drive(50.0, now, 1.0, &config);
+        heater.drive(50.0, 0.5, now, 1.0, &config);
 
         assert!(!heater.is_installed());
         assert!(!heater.is_on());

@@ -419,7 +419,9 @@ impl Controller {
 
         // The interlock already forced the element off for this cycle if it was unsafe.
         if self.may_heat(now) {
-            self.heater.drive(error, now, dt, &self.config);
+            let holding_duty = self.config.holding_duty(self.target_temperature);
+            self.heater
+                .drive(error, holding_duty, now, dt, &self.config);
         }
     }
 
@@ -573,7 +575,10 @@ mod tests {
                     flow_sensor_port: FLOW,
                     temperature_sensor_port: TEMPERATURE,
                 },
-                ControllerConfig::default(),
+                ControllerConfig {
+                    heating_element_power: power,
+                    ..ControllerConfig::default()
+                },
                 PidGains {
                     kp: Aquapath::<true>::DEFAULT_PID_KP,
                     ki: Aquapath::<true>::DEFAULT_PID_KI,
@@ -646,10 +651,10 @@ mod tests {
         }
     }
 
-    /// Full power in W, outlet rise in °C and heater lag in s: what the flow predicts,
-    /// what the real machine showed, and a stronger heater.
+    /// Full power in W, outlet rise in °C and heater lag in s: as measured on a real
+    /// Aquapath, with a 50 % larger and faster rise, and with a stronger heater.
     const PLANTS: [(f64, f64, f64); 3] =
-        [(700.0, 7.0, 10.0), (700.0, 3.0, 35.0), (1100.0, 11.0, 10.0)];
+        [(700.0, 3.0, 35.0), (700.0, 4.5, 20.0), (1100.0, 4.7, 35.0)];
 
     #[test]
     fn holds_the_target_on_average_with_few_relay_switches() {
@@ -680,6 +685,20 @@ mod tests {
                     "{case}: fan fought the heater"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn does_not_sag_when_heating_starts_close_to_the_target() {
+        for target in [40.0, 50.0, 55.0] {
+            let mut plant = Plant::new(target - 1.0, target, 700.0, 3.0, 35.0);
+            plant.run(5.0);
+            for _ in 0..30 {
+                let mean = plant.run(4.0).mean;
+                assert!((mean - target).abs() < 2.5, "target {target}: {mean}");
+            }
+            let steady = plant.run(60.0).mean;
+            assert!((steady - target).abs() < 0.3, "target {target}: {steady}");
         }
     }
 
