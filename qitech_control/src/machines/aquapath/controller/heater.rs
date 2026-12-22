@@ -35,6 +35,8 @@ pub struct HeaterController {
     window: Option<Window>,
     /// Average error of the last completed cycle.
     window_error: Option<f64>,
+    /// On-time in s the last pulse owes the next one, because it was rounded.
+    owed_on_time: f64,
     last_active: Timer,
     total_energy: f64,
 }
@@ -47,6 +49,7 @@ impl HeaterController {
                 .with_integral_error_limit(INTEGRAL_ERROR_LIMIT),
             window: None,
             window_error: None,
+            owed_on_time: 0.0,
             last_active: Timer::default(),
             total_energy: 0.0,
         }
@@ -108,6 +111,7 @@ impl HeaterController {
     fn end_window(&mut self) {
         self.window = None;
         self.window_error = None;
+        self.owed_on_time = 0.0;
     }
 
     /// Heat was delivered recently enough that the loop still holds residual heat.
@@ -184,9 +188,13 @@ impl HeaterController {
         let duty = holding_duty + correction;
         let duty = if duty.is_finite() { duty } else { 0.0 };
 
+        let wanted = config.heating_pwm_period.as_secs_f64() * duty + self.owed_on_time;
+        let on_time = pulse_length(wanted, config);
+        self.owed_on_time = wanted - on_time.as_secs_f64();
+
         self.window = Some(Window {
             start: now,
-            on_time: pulse_length(duty, config),
+            on_time,
             error_sum: 0.0,
             sampled_secs: 0.0,
         });
@@ -219,20 +227,19 @@ impl HeaterController {
     }
 }
 
-/// Length of the pulse for `duty`. Pulses and pauses the relay should not make are
-/// rounded to the nearest allowed length; the integral evens out the difference.
-fn pulse_length(duty: f64, config: &ControllerConfig) -> Duration {
-    let period = config.heating_pwm_period;
-    let min = config.heating_min_switch_time;
-    let pulse = period.mul_f64(duty.clamp(0.0, 1.0));
+/// Rounds a wanted on-time in s to a pulse that respects the shortest pulse and pause.
+fn pulse_length(wanted: f64, config: &ControllerConfig) -> Duration {
+    let period = config.heating_pwm_period.as_secs_f64();
+    let min = config.heating_min_switch_time.as_secs_f64();
 
-    if pulse < min / 2 {
-        Duration::ZERO
-    } else if pulse > period - min / 2 {
+    let pulse = if wanted < min / 2.0 {
+        0.0
+    } else if wanted > period - min / 2.0 {
         period
     } else {
-        pulse.clamp(min, period - min)
-    }
+        wanted.clamp(min, period - min)
+    };
+    Duration::from_secs_f64(pulse)
 }
 
 #[cfg(test)]

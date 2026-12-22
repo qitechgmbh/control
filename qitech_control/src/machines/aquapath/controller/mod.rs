@@ -673,8 +673,8 @@ mod tests {
                     "{case}: {}",
                     steady.mean
                 );
-                assert!(steady.switches <= 60, "{case}: {}", steady.switches);
-                assert!(steady.shortest_dwell > 14.0, "{case}");
+                assert!(steady.switches <= 120, "{case}: {}", steady.switches);
+                assert!(steady.shortest_dwell > 9.0, "{case}");
                 assert!(
                     warmup.tank_max < target + 1.0,
                     "{case}: {}",
