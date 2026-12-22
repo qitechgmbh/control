@@ -2,36 +2,47 @@ use std::time::Duration;
 use std::time::Instant;
 
 use qitech_control_core::controllers::pid::PidController;
-use qitech_lib::units::thermodynamic_temperature::degree_celsius;
 
 use super::config::ControllerConfig;
 use super::config::PidGains;
 use super::io::DwellRelay;
 use super::timing::Timer;
 
-/// Owns the heating element: its relay, the PID driving it, and the PWM window the
-/// duty cycle is sliced out of.
+/// One heating cycle: a single pulse, and the error averaged over the whole cycle.
+struct Window {
+    start: Instant,
+    on_time: Duration,
+    error_sum: f64,
+    sampled_secs: f64,
+}
+
+/// Owns the heating element: its relay, the PID driving it, and the heating cycle the
+/// duty is sliced out of.
+///
+/// The temperature probe sits directly behind the heater, so it jumps by a few degrees
+/// whenever the relay switches. The PID therefore runs once per cycle on the average
+/// error of the previous one, in which that swing cancels out.
 ///
 /// A loop without a heating element (the cool-only left side of an Aquapath V2) has no
-/// relay: the PID still runs, but nothing is ever switched and no energy is booked.
+/// relay: nothing is ever switched and no energy is booked.
 pub struct HeaterController {
     relay: Option<DwellRelay>,
     pid: PidController,
-    duty: f64,
-    window_start: Instant,
-    elapsed_in_window: Duration,
+    /// `None` while the heater is not regulating.
+    window: Option<Window>,
+    /// Average error of the last completed cycle.
+    window_error: Option<f64>,
     last_active: Timer,
     total_energy: f64,
 }
 
 impl HeaterController {
-    pub fn new(relay: Option<DwellRelay>, gains: PidGains, now: Instant) -> Self {
+    pub fn new(relay: Option<DwellRelay>, gains: PidGains) -> Self {
         Self {
             relay,
             pid: PidController::new(gains.kp, gains.ki, gains.kd),
-            duty: 0.0,
-            window_start: now,
-            elapsed_in_window: Duration::ZERO,
+            window: None,
+            window_error: None,
             last_active: Timer::default(),
             total_energy: 0.0,
         }
@@ -73,12 +84,26 @@ impl HeaterController {
         self.pid.configure(ki, kp, kd);
     }
 
-    /// Drops PID memory and restarts the PWM window. Every change that invalidates the
+    /// Drops PID memory and the running cycle. Every change that invalidates the
     /// accumulated control history goes through here.
-    pub fn reset_control(&mut self, now: Instant) {
+    pub fn reset_control(&mut self) {
         self.pid.reset();
-        self.duty = 0.0;
-        self.window_start = now;
+        self.end_window();
+    }
+
+    /// The heater is holding the target, including the pauses between two pulses.
+    pub fn is_regulating(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Average error over the last completed cycle, `None` until one has completed.
+    pub fn window_error(&self) -> Option<f64> {
+        self.window_error
+    }
+
+    fn end_window(&mut self) {
+        self.window = None;
+        self.window_error = None;
     }
 
     /// Heat was delivered recently enough that the loop still holds residual heat.
@@ -89,29 +114,32 @@ impl HeaterController {
                 .started_within(now, config.thermal_flow_settle_duration)
     }
 
-    /// Advances the PID and the PWM window. Runs every cycle whichever way the control
-    /// decision goes, so the integral term stays continuous.
-    pub fn tick(&mut self, error: f64, now: Instant, config: &ControllerConfig) {
-        let control = self.pid.update(error, now);
-        self.duty = if control.is_finite() { control } else { 0.0 };
-
-        self.elapsed_in_window = now.duration_since(self.window_start);
-        if self.elapsed_in_window >= config.heating_pwm_period {
-            self.window_start = now;
-            self.elapsed_in_window = Duration::ZERO;
-        }
-    }
-
-    /// Drives the element for this cycle's slice of the PWM window and books the energy.
+    /// Regulates towards the target and books the energy.
     pub fn drive(&mut self, error: f64, now: Instant, dt: f64, config: &ControllerConfig) {
-        if error >= config.heating_full_power_error.get::<degree_celsius>() {
-            // Far below target: skip the duty cycle and heat continuously.
-            self.request(true, now, config);
-        } else {
-            let duty = self.duty.clamp(0.0, 1.0);
-            let on_time = config.heating_pwm_period.mul_f64(duty);
-            self.request(duty > 0.0 && self.elapsed_in_window < on_time, now, config);
+        let period = config.heating_pwm_period;
+
+        if let Some(window) = &mut self.window {
+            window.error_sum += error * dt;
+            window.sampled_secs += dt;
+        } else if !self.last_active.started_within(now, period) {
+            // Resuming after a short interruption keeps the integral. After a long one
+            // it is stale, and the PID would integrate over the whole gap.
+            self.pid.reset();
         }
+
+        let running = self
+            .window
+            .as_ref()
+            .is_some_and(|window| now.duration_since(window.start) < period);
+        if !running {
+            self.start_window(error, now, config);
+        }
+
+        let on = self
+            .window
+            .as_ref()
+            .is_some_and(|window| now.duration_since(window.start) < window.on_time);
+        self.request(on, now, config);
 
         if self.is_on() {
             self.last_active.restart(now);
@@ -119,30 +147,67 @@ impl HeaterController {
         }
     }
 
+    /// Closes the finished cycle, if any, and decides the next pulse.
+    fn start_window(&mut self, error: f64, now: Instant, config: &ControllerConfig) {
+        self.window_error = self
+            .window
+            .as_ref()
+            .filter(|window| window.sampled_secs > 0.0)
+            .map(|window| window.error_sum / window.sampled_secs);
+
+        let duty =
+            self.pid
+                .update_with_antiwindup(self.window_error.unwrap_or(error), now, 0.0, 1.0);
+        let duty = if duty.is_finite() { duty } else { 0.0 };
+
+        self.window = Some(Window {
+            start: now,
+            on_time: pulse_length(duty, config),
+            error_sum: 0.0,
+            sampled_secs: 0.0,
+        });
+    }
+
     /// Normal, dwell-limited switching for ordinary demand changes.
-    pub fn request(&mut self, on: bool, now: Instant, config: &ControllerConfig) {
+    fn request(&mut self, on: bool, now: Instant, config: &ControllerConfig) {
         if let Some(relay) = &mut self.relay {
-            relay.request(on, now, config.relay_min_on_time, config.relay_min_off_time);
+            let dwell = config.heating_min_switch_time;
+            relay.request(on, now, dwell, dwell);
         }
     }
 
-    /// Cuts the element immediately, ignoring the dwell.
+    /// Cuts the element immediately, ignoring the dwell, and drops the running cycle.
     ///
     /// Used whenever the flow interlock or a hard limit says heating must stop: the
     /// element may never stay energized past the cycle in which flow is lost, so this
-    /// path cannot be subject to `relay_min_on_time` the way duty cycling is.
+    /// path cannot be subject to `heating_min_switch_time` the way duty cycling is.
     pub fn force_off(&mut self, now: Instant) {
         if let Some(relay) = &mut self.relay {
             relay.force_off(now);
         }
+        self.end_window();
     }
 
-    /// Inside the deadband: park the element and drop PID memory, so the integral term
-    /// cannot wind up while no correction is needed.
+    /// No heat wanted: park the element and end the running cycle.
     pub fn settle(&mut self, now: Instant, config: &ControllerConfig) {
         self.request(false, now, config);
-        self.duty = 0.0;
-        self.pid.reset();
+        self.end_window();
+    }
+}
+
+/// Length of the pulse for `duty`. Pulses and pauses the relay should not make are
+/// rounded to the nearest allowed length; the integral evens out the difference.
+fn pulse_length(duty: f64, config: &ControllerConfig) -> Duration {
+    let period = config.heating_pwm_period;
+    let min = config.heating_min_switch_time;
+    let pulse = period.mul_f64(duty.clamp(0.0, 1.0));
+
+    if pulse < min / 2 {
+        Duration::ZERO
+    } else if pulse > period - min / 2 {
+        period
+    } else {
+        pulse.clamp(min, period - min)
     }
 }
 
@@ -160,15 +225,14 @@ mod tests {
         let config = ControllerConfig::default();
         let start = Instant::now();
         let gains = PidGains {
-            kp: 0.16,
-            ki: 0.02,
+            kp: 0.08,
+            ki: 0.00005,
             kd: 0.0,
         };
-        let mut heater = HeaterController::new(None, gains, start);
+        let mut heater = HeaterController::new(None, gains);
 
         // Far below target: an installed heater would switch on at full power here.
         let now = start + Duration::from_secs(60);
-        heater.tick(50.0, now, &config);
         heater.drive(50.0, now, 1.0, &config);
 
         assert!(!heater.is_installed());

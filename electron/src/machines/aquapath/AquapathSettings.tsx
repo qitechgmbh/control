@@ -10,8 +10,8 @@ import { AquapathVariant } from "./variants";
 
 const DEFAULT_HEATING_TOLERANCE_C = 0.4;
 const DEFAULT_COOLING_TOLERANCE_C = 0.8;
-const DEFAULT_PID_KP = 0.16;
-const DEFAULT_PID_KI = 0.02;
+const DEFAULT_PID_KP = 0.08;
+const DEFAULT_PID_KI = 0.00005;
 const DEFAULT_PID_KD = 0.0;
 
 type StateData = NonNullable<ReturnType<typeof useAquapath>["state"]>;
@@ -266,9 +266,27 @@ function ThermalSafetyCard({
 function PidCard({ settings, state }: CardProps) {
   const pid = state?.pid_states[settings.side];
   const gains = [
-    { key: "Kp", value: pid?.kp, set: settings.setPidKp },
-    { key: "Ki", value: pid?.ki, set: settings.setPidKi },
-    { key: "Kd", value: pid?.kd, set: settings.setPidKd },
+    {
+      key: "Kp",
+      value: pid?.kp,
+      set: settings.setPidKp,
+      step: 0.01,
+      digits: 2,
+    },
+    {
+      key: "Ki",
+      value: pid?.ki,
+      set: settings.setPidKi,
+      step: 0.00001,
+      digits: 5,
+    },
+    {
+      key: "Kd",
+      value: pid?.kd,
+      set: settings.setPidKd,
+      step: 0.01,
+      digits: 2,
+    },
   ];
   return (
     <ControlCard title={`${settings.name} PID Settings`}>
@@ -279,8 +297,8 @@ function PidCard({ settings, state }: CardProps) {
             min={0}
             value={gain.value}
             max={5}
-            step={0.01}
-            renderValue={(value) => value.toFixed(2)}
+            step={gain.step}
+            renderValue={(value) => value.toFixed(gain.digits)}
             onChange={gain.set}
           />
         </Label>

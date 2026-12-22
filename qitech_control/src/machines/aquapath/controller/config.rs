@@ -54,17 +54,23 @@ pub struct ControllerConfig {
     /// start, and how long the pump keeps circulating after the heater stops.
     pub thermal_flow_settle_duration: Duration,
     pub heating_element_power: f64,
+    /// One heating cycle: the heater gets one on/off pulse per period. The relay is
+    /// mechanical, so this sets how often it switches (twice per period).
     pub heating_pwm_period: Duration,
-    /// Minimum dwell between relay switches, to stop the contacts chattering.
+    /// Shortest heater pulse and shortest pause between two pulses.
+    pub heating_min_switch_time: Duration,
+    /// Minimum dwell between cooling relay switches, to stop the contacts chattering.
     pub relay_min_on_time: Duration,
     pub relay_min_off_time: Duration,
-    /// Error beyond which the heater skips the duty cycle and runs continuously.
-    pub heating_full_power_error: ThermodynamicTemperature,
+    /// How far below target an idle loop may sit before heating starts.
     pub heating_tolerance: ThermodynamicTemperature,
     pub pump_cooldown_min_temperature: ThermodynamicTemperature,
     /// Hard limits: crossing either cuts the matching actuator regardless of demand.
     pub min_temperature: ThermodynamicTemperature,
     pub max_temperature: ThermodynamicTemperature,
+    /// Highest target an operator may set. Sits below `max_temperature`, because the
+    /// heater outlet swings above the target while the relay is closed.
+    pub max_target_temperature: ThermodynamicTemperature,
     pub cooling: CoolingRampConfig,
 }
 
@@ -76,14 +82,15 @@ impl Default for ControllerConfig {
             low_flow_grace_period: Duration::from_secs(5),
             thermal_flow_settle_duration: Duration::from_secs(10),
             heating_element_power: 700.0,
-            heating_pwm_period: Duration::from_secs(12),
+            heating_pwm_period: Duration::from_secs(120),
+            heating_min_switch_time: Duration::from_secs(15),
             relay_min_on_time: Duration::from_secs(5),
             relay_min_off_time: Duration::from_secs(5),
-            heating_full_power_error: ThermodynamicTemperature::new::<degree_celsius>(4.0),
             heating_tolerance: ThermodynamicTemperature::new::<degree_celsius>(0.4),
             pump_cooldown_min_temperature: ThermodynamicTemperature::new::<degree_celsius>(45.0),
             min_temperature: ThermodynamicTemperature::new::<degree_celsius>(10.0),
-            max_temperature: ThermodynamicTemperature::new::<degree_celsius>(80.0),
+            max_temperature: ThermodynamicTemperature::new::<degree_celsius>(85.0),
+            max_target_temperature: ThermodynamicTemperature::new::<degree_celsius>(80.0),
             cooling: CoolingRampConfig::default(),
         }
     }
