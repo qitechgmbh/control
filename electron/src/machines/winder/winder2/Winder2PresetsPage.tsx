@@ -268,6 +268,16 @@ export function Winder2PresetsPage() {
     );
   };
 
+  // The reference laser is an assignment on this installation, not a setting: applying a
+  // preset never changes it, so it must not count as a property the preset lacks.
+  const toPullerPreset = (
+    puller: NonNullable<typeof state>["puller_state"] | undefined,
+  ): Winder2["puller_state"] => {
+    if (!puller) return {};
+    const { adaptive_reference_machine: _, ...settings } = puller;
+    return settings;
+  };
+
   const toPresetData = (s: typeof state): Winder2 => ({
     traverse_state: {
       limit_inner: s?.traverse_state?.limit_inner,
@@ -278,7 +288,7 @@ export function Winder2PresetsPage() {
       start_dwell_revolutions: s?.traverse_state?.start_dwell_revolutions,
       laserpointer: s?.traverse_state?.laserpointer,
     },
-    puller_state: s?.puller_state ?? {},
+    puller_state: toPullerPreset(s?.puller_state),
     spool_speed_controller_state: s?.spool_speed_controller_state ?? {},
   });
 

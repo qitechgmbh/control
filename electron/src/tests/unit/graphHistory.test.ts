@@ -146,6 +146,53 @@ describe("HistoryLoader", () => {
   });
 });
 
+describe("firstRecorded", () => {
+  const response = (t: number[]) => ({
+    bucket_ms: 1,
+    measurements: { a: { t, v: t, min: t, max: t, n: t } },
+    targets: {},
+  });
+
+  it("looks the start of the data up once, first the hour, then the second", async () => {
+    const hour = 3_600_000;
+    const now = 1000 * hour;
+    const first = now - 100 * hour + 90_000;
+    const calls = mockFetch([response([first + 600_000]), response([first])]);
+    const onChange = vi.fn();
+    const loader = new HistoryLoader(
+      machine,
+      { measurements: ["a"], targets: [] },
+      onChange,
+    );
+
+    expect(loader.firstRecorded(now)).toBeNull();
+    expect(loader.firstRecorded(now)).toBeNull();
+    await flush();
+    expect(loader.firstRecorded(now)).toBe(first);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(calls.map((c) => [c.from, c.to, c.bucket_ms])).toEqual([
+      [now - 30 * 24 * hour, now, hour],
+      [now - 100 * hour, now - 99 * hour, 1000],
+    ]);
+  });
+
+  it("asks again later while nothing is recorded", async () => {
+    const calls = mockFetch([response([]), response([])]);
+    const loader = new HistoryLoader(
+      machine,
+      { measurements: ["a"], targets: [] },
+      () => {},
+    );
+    const now = Date.now();
+    loader.firstRecorded(now);
+    await flush();
+    loader.firstRecorded(now + 1_000);
+    expect(calls).toHaveLength(1);
+    loader.firstRecorded(now + 10_000);
+    expect(calls).toHaveLength(2);
+  });
+});
+
 describe("collectTail", () => {
   it("returns buffered points newer than the cutoff in order, preferring the 20 ms buffer", () => {
     const { initialTimeSeries, insert } = createTimeSeries();

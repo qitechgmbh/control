@@ -101,9 +101,12 @@ export class GraphEngine {
     });
 
     this.unsubscribeCursor = subscribeCursor(cursorGroup, (x) => {
+      // chart.update() replays the last pointer event, so an unmoved cursor must not
+      // request another frame, or a paused graph would redraw forever.
+      const moved = x !== this.crosshairX;
       this.crosshairX = x;
       this.emitCursorValues();
-      this.requestFrame();
+      if (moved) this.requestFrame();
     });
 
     if (typeof IntersectionObserver !== "undefined") {
@@ -198,7 +201,7 @@ export class GraphEngine {
       inputs.view,
       axisRange(this.chart),
       now,
-      () => this.loader?.earliest() ?? this.oldestBuffered(),
+      () => this.loader?.firstRecorded(now) ?? this.oldestBuffered(),
     );
     const plotWidth = this.chart.chartArea?.width || this.chart.width || 800;
     const retryInMs = this.loader?.ensure(view, live, plotWidth, now) ?? null;

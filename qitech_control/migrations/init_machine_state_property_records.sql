@@ -18,3 +18,6 @@ CREATE TABLE IF NOT EXISTS control_hub.machine_state_property_records
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(timestamp)
 ORDER BY (identity, timestamp)
+
+-- expiry time for data (30 Days)
+TTL timestamp + INTERVAL 30 DAY
