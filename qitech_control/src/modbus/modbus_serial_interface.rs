@@ -5,8 +5,43 @@ use std::time::Instant;
 use qitech_lib::ethercat_hal::io::serial_interface::SerialEncoding;
 use qitech_lib::ethercat_hal::io::serial_interface::SerialInterfaceDevice;
 
+use crate::modbus::ModbusFunctionCode;
 use crate::modbus::ModbusRequest;
 use crate::modbus::ModbusResponse;
+
+/// How often a request whose transaction was not acknowledged is queued again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryPolicy {
+    Never,
+    Limited(u8),
+    UntilAcknowledged,
+}
+
+impl RetryPolicy {
+    const fn next_attempt(self) -> Option<Self> {
+        match self {
+            Self::Never | Self::Limited(0) => None,
+            Self::Limited(remaining) => Some(Self::Limited(remaining - 1)),
+            Self::UntilAcknowledged => Some(Self::UntilAcknowledged),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct InFlightRequest {
+    id: u32,
+    request: ModbusRequest,
+    metadata: RequestMetaData,
+}
+
+impl InFlightRequest {
+    fn is_acknowledged_by(&self, response: &ModbusResponse) -> bool {
+        // A successful register write is answered with an echo of the request.
+        response.function_code == self.request.function_code
+            && (self.request.function_code != ModbusFunctionCode::PresetHoldingRegister
+                || response.data == self.request.data)
+    }
+}
 
 #[derive(Debug, Clone)]
 struct RequestMetaData {
@@ -15,6 +50,7 @@ struct RequestMetaData {
     /// Extra slave processing delay in nanoseconds added on top of serial transfer time.
     extra_delay: Option<u64>,
     no_response_expected: bool,
+    retry_policy: RetryPolicy,
 }
 
 #[derive(Debug)]
@@ -51,6 +87,7 @@ pub struct ModbusSerialInterface {
     no_response_expected: bool,
     request_map: HashMap<u32, ModbusRequest>,
     request_metadata_map: HashMap<u32, RequestMetaData>,
+    in_flight: Option<InFlightRequest>,
     last_ts: Instant,
     state_entered_at: Instant,
     consecutive_stalls: u32,
@@ -64,6 +101,7 @@ impl ModbusSerialInterface {
             encoding: None,
             request_map: HashMap::new(),
             request_metadata_map: HashMap::new(),
+            in_flight: None,
             response: None,
             last_message_size: 0,
             last_message_delay: 0,
@@ -87,16 +125,48 @@ impl ModbusSerialInterface {
         request: ModbusRequest,
         no_response_expected: bool,
         delay: Option<u64>,
+        retry_policy: RetryPolicy,
     ) {
         self.request_map.insert(request_id, request);
         self.request_metadata_map
             .entry(request_id)
+            .and_modify(|metadata| metadata.retry_policy = retry_policy)
             .or_insert_with(|| RequestMetaData {
                 priority,
                 ignored_times: 0,
                 extra_delay: delay,
                 no_response_expected,
+                retry_policy,
             });
+    }
+
+    /// Drops a queued request and prevents it from being retried if it is already on the wire.
+    pub fn cancel_request(&mut self, request_id: u32) {
+        self.request_map.remove(&request_id);
+        self.request_metadata_map.remove(&request_id);
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|in_flight| in_flight.id == request_id)
+        {
+            self.in_flight = None;
+        }
+    }
+
+    fn requeue_in_flight(&mut self) {
+        let Some(mut in_flight) = self.in_flight.take() else {
+            return;
+        };
+        let Some(retry_policy) = in_flight.metadata.retry_policy.next_attempt() else {
+            return;
+        };
+        if self.request_map.contains_key(&in_flight.id) {
+            return;
+        }
+        in_flight.metadata.retry_policy = retry_policy;
+        self.request_map.insert(in_flight.id, in_flight.request);
+        self.request_metadata_map
+            .insert(in_flight.id, in_flight.metadata);
     }
 
     /// This is used internally to read the receive buffer of the el6021
@@ -155,6 +225,18 @@ impl ModbusSerialInterface {
             self.last_message_delay = delay;
             self.last_message_id = highest_id;
             self.no_response_expected = no_response_expected;
+            self.in_flight = self
+                .request_map
+                .remove(&highest_id)
+                .zip(self.request_metadata_map.remove(&highest_id))
+                .map(|(request, metadata)| InFlightRequest {
+                    id: highest_id,
+                    request,
+                    metadata: RequestMetaData {
+                        ignored_times: 0,
+                        ..metadata
+                    },
+                });
         }
 
         self.state = State::WaitingForRequestAccept;
@@ -248,9 +330,6 @@ impl ModbusSerialInterface {
             State::ReadyToSend => {
                 self.send_modbus_request(serial_interface);
                 self.state_entered_at = now_ts;
-                // Remove the sent request
-                self.request_map.remove(&self.last_message_id);
-                self.request_metadata_map.remove(&self.last_message_id);
                 self.increment_ignored_times();
             }
             State::WaitingForReceiveAccept => {
@@ -293,6 +372,14 @@ impl ModbusSerialInterface {
         serial_interface: &mut dyn SerialInterfaceDevice,
     ) {
         if let Ok(response) = self.read_modbus_response(serial_interface) {
+            if self
+                .in_flight
+                .as_ref()
+                .is_some_and(|in_flight| in_flight.is_acknowledged_by(&response))
+            {
+                self.in_flight = None;
+            }
+            self.requeue_in_flight();
             self.response = Some(response);
             self.consecutive_stalls = 0;
             self.state_entered_at = now_ts;
@@ -393,6 +480,7 @@ impl ModbusSerialInterface {
                 "{message}"
             );
         }
+        self.requeue_in_flight();
         self.begin_reinit(now_ts, serial_interface);
     }
 
@@ -422,7 +510,6 @@ mod tests {
     use qitech_lib::ethercat_hal::DeviceError;
 
     use super::*;
-    use crate::modbus::ModbusFunctionCode;
 
     struct StubSerialInterface {
         write_finished: bool,
@@ -511,7 +598,14 @@ mod tests {
         assert!(iface.initialize(&mut dev));
 
         let param_clear_delay_ns = Duration::from_millis(5000).as_nanos() as u64;
-        iface.add_request(1, 10, dummy_request(), false, Some(param_clear_delay_ns));
+        iface.add_request(
+            1,
+            10,
+            dummy_request(),
+            false,
+            Some(param_clear_delay_ns),
+            RetryPolicy::Never,
+        );
 
         let t0 = Instant::now();
         iface.act(t0 + Duration::from_millis(50), &mut dev);
@@ -565,7 +659,7 @@ mod tests {
         assert!(matches!(iface.state, State::ReadyToSend));
 
         // Send a request; simulate terminal never toggling transmit_accepted -> stall at 500 ms.
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        iface.add_request(1, 10, dummy_request(), false, Some(0), RetryPolicy::Never);
         let t0 = Instant::now();
         iface.act(t0 + Duration::from_millis(50), &mut dev);
         assert!(matches!(iface.state, State::WaitingForRequestAccept));
@@ -596,7 +690,7 @@ mod tests {
         assert!(iface.initialize(&mut dev));
         assert_eq!(dev.init_calls, 1);
 
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        iface.add_request(1, 10, dummy_request(), false, Some(0), RetryPolicy::Never);
         let t0 = Instant::now();
         iface.act(t0 + Duration::from_millis(50), &mut dev);
         assert!(matches!(iface.state, State::WaitingForRequestAccept));
@@ -612,7 +706,7 @@ mod tests {
             function_code: ModbusFunctionCode::PresetHoldingRegister,
             data: vec![0x00, 0x08, 0x96, 0x96],
         };
-        iface.add_request(2, 1, reset_request, false, Some(0));
+        iface.add_request(2, 1, reset_request, false, Some(0), RetryPolicy::Never);
 
         // Malformed frame is rejected; stays in WaitingForResponse until stall timeout elapses.
         iface.act(t0 + Duration::from_millis(100), &mut dev);
@@ -671,7 +765,7 @@ mod tests {
         assert!(iface.initialize(&mut dev));
 
         // Stall into State::Reinitializing and leave init_accepted stuck false for >= REINIT_TIMEOUT.
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        iface.add_request(1, 10, dummy_request(), false, Some(0), RetryPolicy::Never);
         let t0 = Instant::now();
         iface.act(t0 + Duration::from_millis(50), &mut dev);
         iface.act(t0 + Duration::from_millis(560), &mut dev);
@@ -705,7 +799,7 @@ mod tests {
         assert!(iface.initialize(&mut dev));
         assert_eq!(dev.init_calls, 1);
 
-        iface.add_request(1, 10, dummy_request(), false, Some(0));
+        iface.add_request(1, 10, dummy_request(), false, Some(0), RetryPolicy::Never);
         let t0 = Instant::now();
         iface.act(t0 + Duration::from_millis(50), &mut dev);
         assert!(matches!(iface.state, State::WaitingForRequestAccept));

@@ -7,6 +7,10 @@ use qitech_framework::machine::Machine;
 use crate::machines::extruder1::Extruder;
 use crate::machines::extruder1::Mode;
 
+fn must_stop_screw(mode: Mode, ethercat_all_op: bool) -> bool {
+    mode == Mode::Extrude && !ethercat_all_op
+}
+
 impl<const VARIANT: usize> Machine for Extruder<VARIANT> {
     fn act(&mut self, _dt: Duration) -> ActResult {
         // The controllers time themselves off `Instant` (PWM windows, PID dt, Modbus frame
@@ -39,7 +43,7 @@ impl<const VARIANT: usize> Machine for Extruder<VARIANT> {
             self.temperature_controller_middle
                 .update(now, relais_ref, temp_sensor_ref);
 
-            if self.mode() == Mode::Extrude && !self.ethercat_all_op.get() {
+            if must_stop_screw(self.mode(), self.ethercat_all_op.get()) {
                 tracing::warn!(
                     "EtherCAT subdevice left OP while in Extrude mode; stopping screw and falling back to Heat"
                 );
@@ -79,5 +83,18 @@ impl<const VARIANT: usize> Machine for Extruder<VARIANT> {
         self.update_energy(now);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_op_stops_the_screw_and_leaves_the_other_modes_alone() {
+        assert!(must_stop_screw(Mode::Extrude, false));
+        assert!(!must_stop_screw(Mode::Extrude, true));
+        assert!(!must_stop_screw(Mode::Heat, false));
+        assert!(!must_stop_screw(Mode::Standby, false));
     }
 }

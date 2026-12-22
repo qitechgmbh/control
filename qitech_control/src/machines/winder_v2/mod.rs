@@ -49,6 +49,14 @@ pub type WinderV1_Regular = WinderV1<VARIANT_REGULAR>;
 #[allow(non_camel_case_types)]
 pub type WinderV1_7031_Spool = WinderV1<VARIANT_7031_SPOOL>;
 
+const fn must_enter_standby(mode: Mode, ethercat_all_op: bool) -> bool {
+    !ethercat_all_op && !matches!(mode, Mode::Standby)
+}
+
+const fn must_halt_spool_on_tension_arm_fault(mode: Mode) -> bool {
+    matches!(mode, Mode::Wind)
+}
+
 pub struct WinderV1<const VARIANT: usize> {
     // ---- components ---
     spool: Spool,
@@ -87,7 +95,7 @@ impl MachineDescriptor for WinderV1<VARIANT_7031_SPOOL> {
 
 impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
     fn act(&mut self, dt: Duration) -> ActResult {
-        if !matches!(self.mode.get(), Mode::Standby) && !self.ethercat_all_op.get() {
+        if must_enter_standby(self.mode.get(), self.ethercat_all_op.get()) {
             tracing::warn!(
                 mode = ?self.mode.get(),
                 "Winder EtherCAT subdevice left OP; switching to Standby"
@@ -100,7 +108,7 @@ impl<const VARIANT: usize> Machine for WinderV1<VARIANT> {
 
         if !tension_arm_failed {
             self.spool.update(dt, &self.puller, &self.tension_arm);
-        } else if matches!(self.mode.get(), Mode::Wind) {
+        } else if must_halt_spool_on_tension_arm_fault(self.mode.get()) {
             self.spool.halt_for_sensor_fault();
         }
 
@@ -249,4 +257,23 @@ impl<const VARIANT: usize> WinderV1<VARIANT> {
 pub struct SpoolAutomaticAction {
     pub target_length: ConfigProperty<Length>,
     pub mode: ConfigProperty<AutomaticActionSpoolAction>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_op_forces_every_active_mode_into_standby() {
+        for mode in [Mode::Hold, Mode::Pull, Mode::Wind] {
+            assert!(must_enter_standby(mode, false), "{mode:?}");
+            assert!(!must_enter_standby(mode, true), "{mode:?}");
+        }
+        assert!(!must_enter_standby(Mode::Standby, false));
+    }
+
+    #[test]
+    fn tension_arm_fault_halts_the_spool_while_winding() {
+        assert!(must_halt_spool_on_tension_arm_fault(Mode::Wind));
+    }
 }

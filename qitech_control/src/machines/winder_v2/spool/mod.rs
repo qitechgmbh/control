@@ -35,10 +35,15 @@ pub(super) use speed_algorithm_adaptive::SpeedAlgorithmAdaptive;
 mod speed_algorithm_min_max;
 pub(super) use speed_algorithm_min_max::SpeedAlgorithmMinMax;
 
+const fn can_drive_spool(ethercat_all_op: bool, ready: bool, error: bool) -> bool {
+    ethercat_all_op && ready && !error
+}
+
 pub struct Spool {
     // --- hardware ---
     pub(crate) device: Rc<RefCell<dyn StepperVelocityEL70x1Device>>,
     ethercat_all_op: EtherCATOperational,
+    halted_until_drive_ready: bool,
 
     // --- config ---
     pub(crate) direction: ConfigProperty<RotationDirection>,
@@ -80,6 +85,7 @@ impl Spool {
         Ok(Self {
             device,
             ethercat_all_op: ctx.ethercat_all_op(),
+            halted_until_drive_ready: false,
             direction: ctx.config::<RotationDirection>("spool.direction").build()?,
             mode: ctx.state::<Mode>("spool.mode").build()?,
             velocity: ctx
@@ -119,8 +125,13 @@ impl Spool {
 
     pub fn update(&mut self, dt: Duration, puller: &Puller, tension_arm: &TensionArm) {
         if !matches!(self.mode.get(), Mode::Standby) && !self.is_drive_ready() {
+            if !self.halted_until_drive_ready {
+                self.halted_until_drive_ready = true;
+                self.halt_velocity("drive not ready");
+            }
             return;
         }
+        self.halted_until_drive_ready = false;
         self.speed_controller.update(dt, puller, tension_arm);
         self.update_progress(dt, puller);
         self.sync();
@@ -135,15 +146,13 @@ impl Spool {
     }
 
     fn is_drive_ready(&self) -> bool {
-        if !self.ethercat_all_op.get() {
-            return false;
-        }
+        let ethercat_all_op = self.ethercat_all_op.get();
         self.device.borrow().get_input(Self::PORT).map_or_else(
             |err| {
                 tracing::trace!(?err, "Spool drive status input unavailable");
                 false
             },
-            |input| input.ready && !input.error,
+            |input| can_drive_spool(ethercat_all_op, input.ready, input.error),
         )
     }
 
@@ -171,5 +180,22 @@ impl Spool {
 
     pub fn reset_progress(&mut self) {
         self.progress.set(Length::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spool_is_driven_only_when_in_op_and_ready_without_error() {
+        assert!(can_drive_spool(true, true, false));
+        for (ethercat_all_op, ready, error) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            assert!(!can_drive_spool(ethercat_all_op, ready, error));
+        }
     }
 }

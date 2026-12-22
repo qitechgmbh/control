@@ -15,6 +15,9 @@ use crate::modbus::ModbusFunctionCode;
 use crate::modbus::ModbusRequest;
 use crate::modbus::ModbusResponse;
 use crate::modbus::modbus_serial_interface::ModbusSerialInterface;
+use crate::modbus::modbus_serial_interface::RetryPolicy;
+
+const MOTION_REQUEST_RETRIES: u8 = 3;
 
 /// Specifies all System environment Variables
 /// Register addresses are calculated as follows: Register-value 40002 -> address: 40002-40001 -> actual address in request:0x1
@@ -429,6 +432,15 @@ impl MitsubishiCS80 {
             request.control_request_type,
             MitsubishiCS80Requests::None | MitsubishiCS80Requests::ResetInverter
         );
+        let retry_policy = match request.control_request_type {
+            MitsubishiCS80Requests::StopMotor => RetryPolicy::UntilAcknowledged,
+            MitsubishiCS80Requests::StartForwardRotation
+            | MitsubishiCS80Requests::StartReverseRotation
+            | MitsubishiCS80Requests::WriteRunningFrequency => {
+                RetryPolicy::Limited(MOTION_REQUEST_RETRIES)
+            }
+            _ => RetryPolicy::Never,
+        };
 
         self.modbus_serial_interface.add_request(
             request.control_request_type.into(),
@@ -436,10 +448,22 @@ impl MitsubishiCS80 {
             request.request,
             no_response_expected,
             Some(request.request_type.timeout_duration().as_nanos() as u64),
+            retry_policy,
         );
     }
 
+    fn cancel_requests(&mut self, requests: &[MitsubishiCS80Requests]) {
+        for request in requests {
+            self.modbus_serial_interface
+                .cancel_request((*request).into());
+        }
+    }
+
     pub fn stop_motor(&mut self) {
+        self.cancel_requests(&[
+            MitsubishiCS80Requests::StartForwardRotation,
+            MitsubishiCS80Requests::StartReverseRotation,
+        ]);
         self.add_request(MitsubishiCS80Requests::StopMotor.into());
     }
 
@@ -461,6 +485,12 @@ impl MitsubishiCS80 {
         } else {
             MitsubishiCS80Requests::StartForwardRotation
         };
+        // Retried or aged requests can overtake the new start, so none may stay pending.
+        self.cancel_requests(&[
+            MitsubishiCS80Requests::StopMotor,
+            MitsubishiCS80Requests::StartForwardRotation,
+            MitsubishiCS80Requests::StartReverseRotation,
+        ]);
         self.add_request(request.into());
     }
 
@@ -485,5 +515,318 @@ impl MitsubishiCS80 {
         self.modbus_serial_interface
             .act(now, serial_interface_device);
         self.handle_response(self.modbus_serial_interface.last_message_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qitech_lib::ethercat_hal::DeviceError;
+    use qitech_lib::ethercat_hal::io::serial_interface::SerialEncoding;
+
+    use super::*;
+
+    const STOP: u8 = 1;
+
+    #[derive(Default)]
+    struct SimulatedInverter {
+        running: bool,
+        link_down: bool,
+        fail_accept: bool,
+        reinits: usize,
+        replies_to_drop: usize,
+        commands_to_lose: usize,
+        control_writes: Vec<u8>,
+        frequency_writes: Vec<u16>,
+        resets: usize,
+        polls: usize,
+        rx: Option<Vec<u8>>,
+    }
+
+    impl SerialInterfaceDevice for SimulatedInverter {
+        fn serial_interface_read_message(&mut self, _port: usize) -> Option<Vec<u8>> {
+            self.rx.take()
+        }
+
+        fn serial_interface_write_message(
+            &mut self,
+            _port: usize,
+            message: Vec<u8>,
+        ) -> Result<bool, DeviceError> {
+            if message.is_empty() && std::mem::take(&mut self.fail_accept) {
+                return Err(DeviceError::InvalidState {
+                    device: "stub",
+                    reason: "write failed",
+                });
+            }
+            if message.is_empty() || self.link_down {
+                return Ok(true);
+            }
+            if message[1] == 0x03 {
+                self.polls += 1;
+                let byte_count = message[5] * 2;
+                let mut reply = vec![message[0], 0x03, byte_count];
+                reply.resize(usize::from(byte_count) + 5, 0);
+                self.rx = Some(reply);
+                return Ok(true);
+            }
+
+            let value = u16::from_be_bytes([message[4], message[5]]);
+            let lost = self.commands_to_lose > 0;
+            self.commands_to_lose = self.commands_to_lose.saturating_sub(1);
+            match message[3] {
+                0x01 => self.resets += 1,
+                0x08 => {
+                    self.control_writes.push(message[5]);
+                    if !lost {
+                        self.running = message[5] != STOP;
+                    }
+                }
+                0x0d => self.frequency_writes.push(value),
+                _ => {}
+            }
+            if lost {
+                return Ok(true);
+            }
+            if self.replies_to_drop > 0 {
+                self.replies_to_drop -= 1;
+                return Ok(true);
+            }
+            self.rx = Some(message);
+            Ok(true)
+        }
+
+        fn serial_interface_has_messages(&mut self, _port: usize) -> bool {
+            self.rx.is_some()
+        }
+
+        fn get_serial_encoding(&self, _port: usize) -> Option<SerialEncoding> {
+            Some(SerialEncoding::Coding8E1)
+        }
+
+        fn get_baudrate(&self, _port: usize) -> Option<u32> {
+            Some(19_200)
+        }
+
+        fn serial_interface_initialize(&mut self, _port: usize) -> bool {
+            true
+        }
+
+        fn serial_interface_reset_init(&mut self, _port: usize) {
+            self.reinits += 1;
+        }
+    }
+
+    struct Bench {
+        driver: MitsubishiCS80,
+        inverter: SimulatedInverter,
+        now: Instant,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let mut bench = Self {
+                driver: MitsubishiCS80::new(),
+                inverter: SimulatedInverter::default(),
+                now: Instant::now(),
+            };
+            bench.run_ms(3_000);
+            assert_eq!(bench.inverter.resets, 1);
+            bench
+        }
+
+        fn started() -> Self {
+            let mut bench = Self::new();
+            bench.driver.set_rotation(true);
+            bench.run_ms(1_000);
+            assert!(bench.inverter.running);
+            bench.inverter.control_writes.clear();
+            bench
+        }
+
+        fn run_ms(&mut self, duration_ms: u64) {
+            for _ in 0..duration_ms {
+                self.now += Duration::from_millis(1);
+                self.driver.act(self.now, &mut self.inverter);
+            }
+        }
+
+        fn run_until(&mut self, condition: impl Fn(&SimulatedInverter) -> bool) {
+            for _ in 0..10_000 {
+                if condition(&self.inverter) {
+                    return;
+                }
+                self.run_ms(1);
+            }
+            panic!("condition not reached within 10 s");
+        }
+    }
+
+    #[test]
+    fn lost_stop_is_retried_until_acknowledged_without_starving_polls() {
+        let mut bench = Bench::started();
+        bench.inverter.commands_to_lose = 10;
+        let polls_before = bench.inverter.polls;
+
+        bench.driver.stop_motor();
+        bench.run_ms(5_000);
+        assert!(bench.inverter.running);
+        assert!(bench.inverter.polls > polls_before);
+
+        bench.run_ms(10_000);
+        assert!(!bench.inverter.running);
+        assert_eq!(bench.inverter.control_writes, vec![STOP; 11]);
+    }
+
+    #[test]
+    fn stop_with_lost_reply_is_repeated_once_and_stays_stopped() {
+        let mut bench = Bench::started();
+        bench.inverter.replies_to_drop = 1;
+
+        bench.driver.stop_motor();
+        bench.run_ms(5_000);
+
+        assert!(!bench.inverter.running);
+        assert_eq!(bench.inverter.control_writes, vec![STOP; 2]);
+    }
+
+    #[test]
+    fn foreign_reply_does_not_acknowledge_stop() {
+        let mut bench = Bench::started();
+        bench.inverter.commands_to_lose = 1;
+
+        bench.driver.stop_motor();
+        bench.run_until(|inverter| !inverter.control_writes.is_empty());
+        bench.inverter.rx = Some(vec![0x01, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+        bench.run_ms(1_000);
+
+        assert!(!bench.inverter.running);
+    }
+
+    #[test]
+    fn stop_discards_start_queued_during_stall() {
+        let mut bench = Bench::new();
+        bench.inverter.link_down = true;
+        bench.run_ms(60);
+        bench.driver.set_rotation(true);
+        bench.run_ms(200);
+        bench.driver.stop_motor();
+        bench.inverter.link_down = false;
+        bench.run_ms(10_000);
+
+        assert!(!bench.inverter.running);
+        assert_eq!(bench.inverter.control_writes, vec![STOP]);
+    }
+
+    #[test]
+    fn stop_prevents_retry_of_start_in_flight_and_later_start_works() {
+        for forward in [true, false] {
+            let mut bench = Bench::new();
+            bench.inverter.replies_to_drop = 1;
+            bench.driver.set_rotation(forward);
+            bench.run_until(|inverter| !inverter.control_writes.is_empty());
+            bench.driver.stop_motor();
+            bench.run_ms(10_000);
+            assert!(!bench.inverter.running);
+            assert_eq!(bench.inverter.control_writes.len(), 2);
+
+            bench.driver.set_rotation(forward);
+            bench.run_ms(1_000);
+            assert!(bench.inverter.running);
+        }
+    }
+
+    #[test]
+    fn start_requested_while_stop_is_unacknowledged_wins() {
+        let mut bench = Bench::started();
+        bench.inverter.commands_to_lose = 1;
+        bench.driver.stop_motor();
+        bench.run_until(|inverter| !inverter.control_writes.is_empty());
+        bench.driver.set_rotation(true);
+        bench.run_ms(10_000);
+
+        assert!(bench.inverter.running);
+        assert_eq!(bench.inverter.control_writes.len(), 2);
+    }
+
+    #[test]
+    fn lost_start_is_not_retried_after_a_start_in_the_other_direction() {
+        for forward in [true, false] {
+            let mut bench = Bench::new();
+            bench.inverter.commands_to_lose = 1;
+            bench.driver.set_rotation(forward);
+            bench.run_until(|inverter| !inverter.control_writes.is_empty());
+            bench.driver.set_rotation(!forward);
+            bench.run_ms(10_000);
+
+            assert!(bench.inverter.running);
+            assert_eq!(bench.inverter.control_writes.len(), 2);
+            assert_ne!(
+                bench.inverter.control_writes[0],
+                bench.inverter.control_writes[1]
+            );
+        }
+    }
+
+    #[test]
+    fn lost_start_is_retried_a_limited_number_of_times() {
+        let mut bench = Bench::new();
+        bench.inverter.commands_to_lose = usize::MAX;
+        bench.driver.set_rotation(true);
+        bench.run_ms(30_000);
+
+        assert_eq!(
+            bench.inverter.control_writes.len(),
+            1 + usize::from(MOTION_REQUEST_RETRIES)
+        );
+    }
+
+    #[test]
+    fn newer_frequency_replaces_the_lost_one() {
+        let mut bench = Bench::new();
+        bench.inverter.commands_to_lose = 1;
+        bench
+            .driver
+            .set_frequency_target(Frequency::new::<centihertz>(1_000.0));
+        bench.run_until(|inverter| !inverter.frequency_writes.is_empty());
+        bench
+            .driver
+            .set_frequency_target(Frequency::new::<centihertz>(2_000.0));
+        bench.run_ms(5_000);
+
+        assert_eq!(bench.inverter.frequency_writes, vec![1_000, 2_000]);
+    }
+
+    #[test]
+    fn newer_frequency_gets_its_own_retries() {
+        let mut bench = Bench::new();
+        bench.inverter.commands_to_lose = usize::MAX;
+        bench
+            .driver
+            .set_frequency_target(Frequency::new::<centihertz>(1_000.0));
+        bench.run_until(|inverter| inverter.reinits >= usize::from(MOTION_REQUEST_RETRIES));
+        bench
+            .driver
+            .set_frequency_target(Frequency::new::<centihertz>(2_000.0));
+        bench.run_ms(10_000);
+
+        let newer_writes = bench
+            .inverter
+            .frequency_writes
+            .iter()
+            .filter(|&&frequency| frequency == 2_000)
+            .count();
+        assert_eq!(newer_writes, 1 + usize::from(MOTION_REQUEST_RETRIES));
+    }
+
+    #[test]
+    fn reset_is_not_repeated_after_stall() {
+        let mut bench = Bench::new();
+        bench.driver.reset_inverter();
+        bench.run_until(|inverter| inverter.resets >= 2);
+        bench.inverter.fail_accept = true;
+        bench.run_ms(10_000);
+
+        assert_eq!(bench.inverter.reinits, 1);
+        assert_eq!(bench.inverter.resets, 2);
     }
 }
