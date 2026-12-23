@@ -12,11 +12,9 @@ import { getRemovableVolumeRoot } from "../export/removable-media";
 import { SaveFileResult } from "../export/export-channels";
 import { environmentInfo } from "../environment/environment-listeners";
 import {
-  collectDiagnosticBundle,
+  exportDiagnosticLogToFile,
   resolvePreferredExportPath,
 } from "./diagnostic-bundle";
-
-import fs from "fs";
 
 export function addTroubleshootEventListeners(mainWindow: BrowserWindow) {
   ipcMain.handle(TROUBLESHOOT_REBOOT_HMI, async () => {
@@ -163,7 +161,7 @@ export function addTroubleshootEventListeners(mainWindow: BrowserWindow) {
         const defaultPath = resolvePreferredExportPath(new Date());
 
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-          title: "Export Diagnostic Bundle",
+          title: "Export System Logs",
           defaultPath,
           filters: [{ name: "Log Files", extensions: ["log"] }],
         });
@@ -172,20 +170,10 @@ export function addTroubleshootEventListeners(mainWindow: BrowserWindow) {
           return { success: false, error: "Export cancelled by user" };
         }
 
-        const collectedAt = new Date();
-        const bundle = await collectDiagnosticBundle({
+        await exportDiagnosticLogToFile(filePath, {
           uiSnapshot,
-          now: collectedAt,
           environmentInfo,
         });
-
-        const handle = await fs.promises.open(filePath, "w");
-        try {
-          await handle.writeFile(bundle, "utf8");
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
 
         const mountPath = getRemovableVolumeRoot(filePath);
         return {

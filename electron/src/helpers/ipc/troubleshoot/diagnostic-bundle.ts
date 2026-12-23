@@ -1,7 +1,8 @@
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import readline from "readline";
 import { REMOVABLE_MOUNT_PATTERNS } from "../export/removable-media";
 
 export type DiagnosticEnvironmentInfo = {
@@ -27,11 +28,26 @@ export type CommandRunner = (
   options?: { timeoutMs?: number; maxBufferBytes?: number },
 ) => Promise<{ ok: boolean; output: string; error?: string }>;
 
+export type JournalStreamResult = {
+  ok: boolean;
+  linesWritten: number;
+  sawSyslogLine: boolean;
+  error?: string;
+};
+
+export type JournalStreamRunner = (
+  args: string[],
+  onLine: (line: string) => void | Promise<void>,
+  options?: { timeoutMs?: number },
+) => Promise<JournalStreamResult>;
+
 export type CollectDiagnosticBundleOptions = {
   uiSnapshot?: string;
   now?: Date;
+  hostname?: string;
   environmentInfo?: DiagnosticEnvironmentInfo;
   runCommand?: CommandRunner;
+  streamJournal?: JournalStreamRunner;
   readFile?: (filePath: string) => string | null | Promise<string | null>;
   listDir?: (dirPath: string) => string[] | Promise<string[]>;
   platform?: NodeJS.Platform;
@@ -40,11 +56,29 @@ export type CollectDiagnosticBundleOptions = {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const JOURNAL_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
-const JOURNAL_MAX_LINES = "5000";
+const STDERR_CAPTURE_LIMIT = 4096;
+const FILE_FLUSH_CHUNK_CHARS = 64 * 1024;
 const BOOT_LIST_MAX_ENTRIES = "10";
 const NIC_STATS_HISTORY_MAX_LINES = "100";
-const PREV_BOOT_BACKEND_LINES = "1000";
-const PREV_BOOT_KERNEL_LINES = "500";
+const PREV_BOOT_MAX_LINES = "10000";
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const SYSLOG_LINE_RE = /^[A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d \S+ .+?: /;
+const JOURNAL_NOISE_RE = /^(?:-- No entries --|-- Journal (?:begins|ends) at )/;
 
 const URL_CREDENTIALS_RE =
   /:\/\/(?:[^\s/@:"'<>]*:(?!\d+(?:[/?#]|$))[^\s"'<>]{0,256}@|[^/@\s]*@)/g;
@@ -95,7 +129,37 @@ export function formatDiagnosticFilename(now: Date = new Date()): string {
   const hh = pad2(now.getHours());
   const min = pad2(now.getMinutes());
   const ss = pad2(now.getSeconds());
-  return `qitech_diagnostics_${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.log`;
+  return `journal_${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.log`;
+}
+
+export function formatSyslogTimestamp(now: Date): string {
+  const month = MONTHS[now.getMonth()];
+  const day = String(now.getDate()).padStart(2, " ");
+  return `${month} ${day} ${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+}
+
+export function formatDiagnosticSyslogEntry(
+  now: Date,
+  hostname: string,
+  tag: string,
+  summary: string,
+  body: string,
+): string {
+  const safeHost = hostname.trim().split(/\s+/)[0] || "localhost";
+  const safeSummary = sanitizeSensitiveText(summary).replace(/\r?\n/g, " ");
+  const header = `${formatSyslogTimestamp(now)} ${safeHost} qitech-diagnostics[0]: [${tag}] ${safeSummary}`;
+
+  const rawLines = sanitizeSensitiveText(body).split(/\r?\n/);
+  while (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+  if (rawLines.length === 0) {
+    return header;
+  }
+
+  // Indent every non-empty continuation line so text journal parsers attach it to this entry.
+  const indented = rawLines.map((line) => (line === "" ? "" : `  ${line}`));
+  return `${header}\n${indented.join("\n")}`;
 }
 
 export function sanitizeGitUrl(url?: string): string | undefined {
@@ -288,6 +352,7 @@ export const defaultCommandRunner: CommandRunner = (
         encoding: "utf8",
         timeout,
         maxBuffer,
+        env: { ...process.env, LC_TIME: "C" },
       },
       (error, stdout, stderr) => {
         const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
@@ -308,6 +373,187 @@ export const defaultCommandRunner: CommandRunner = (
     child.stdin?.end();
   });
 };
+
+async function streamSingleJournalCommand(
+  command: string,
+  args: string[],
+  onLine: (line: string) => void | Promise<void>,
+  timeoutMs: number,
+): Promise<JournalStreamResult> {
+  const child = spawn(command, args, {
+    shell: false,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, LC_TIME: "C" },
+  });
+
+  let stderrBuf = "";
+  let timedOut = false;
+  let linesWritten = 0;
+  let sawSyslogLine = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGTERM");
+  }, timeoutMs);
+
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    if (stderrBuf.length < STDERR_CAPTURE_LIMIT) {
+      stderrBuf += chunk.slice(0, STDERR_CAPTURE_LIMIT - stderrBuf.length);
+    }
+  });
+
+  const exitPromise = new Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    spawnError?: string;
+  }>((resolve) => {
+    let settled = false;
+    child.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        resolve({ code: null, signal: null, spawnError: err.message });
+      }
+    });
+    child.once("close", (code, signal) => {
+      if (!settled) {
+        settled = true;
+        resolve({ code, signal });
+      }
+    });
+  });
+
+  try {
+    const rl = readline.createInterface({
+      input: child.stdout,
+      crlfDelay: Infinity,
+    });
+    for await (const rawLine of rl) {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line || JOURNAL_NOISE_RE.test(line)) {
+        continue;
+      }
+      if (SYSLOG_LINE_RE.test(line)) {
+        sawSyslogLine = true;
+      }
+      linesWritten += 1;
+      await onLine(sanitizeSensitiveText(line));
+    }
+  } catch (err) {
+    clearTimeout(timer);
+    child.kill("SIGTERM");
+    await exitPromise;
+    return {
+      ok: false,
+      linesWritten,
+      sawSyslogLine,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const exit = await exitPromise;
+  clearTimeout(timer);
+
+  if (exit.spawnError) {
+    return { ok: false, linesWritten, sawSyslogLine, error: exit.spawnError };
+  }
+  if (timedOut) {
+    return {
+      ok: false,
+      linesWritten,
+      sawSyslogLine,
+      error: `timed out after ${timeoutMs} ms`,
+    };
+  }
+  if (exit.code !== 0) {
+    const detail = stderrBuf.trim();
+    const reason =
+      detail ||
+      (exit.signal
+        ? `terminated by signal ${exit.signal}`
+        : `exit code ${exit.code}`);
+    return { ok: false, linesWritten, sawSyslogLine, error: reason };
+  }
+  return { ok: true, linesWritten, sawSyslogLine };
+}
+
+export const defaultJournalStreamRunner: JournalStreamRunner = async (
+  args,
+  onLine,
+  options = {},
+) => {
+  const timeoutMs = options.timeoutMs ?? JOURNAL_TIMEOUT_MS;
+  const sudoRes = await streamSingleJournalCommand(
+    "sudo",
+    ["-n", "journalctl", ...args],
+    onLine,
+    timeoutMs,
+  );
+  if (sudoRes.ok || sudoRes.linesWritten > 0) {
+    return sudoRes;
+  }
+  const directRes = await streamSingleJournalCommand(
+    "journalctl",
+    args,
+    onLine,
+    timeoutMs,
+  );
+  if (directRes.ok) {
+    return directRes;
+  }
+  return {
+    ...directRes,
+    error: `sudo: ${sudoRes.error ?? "failed"}; direct: ${directRes.error ?? "failed"}`,
+  };
+};
+
+function createCommandJournalStreamer(
+  runCommand: CommandRunner,
+): JournalStreamRunner {
+  return async (args, onLine, options = {}) => {
+    const timeoutMs = options.timeoutMs ?? JOURNAL_TIMEOUT_MS;
+    const emitOutput = async (
+      output: string,
+    ): Promise<{ linesWritten: number; sawSyslogLine: boolean }> => {
+      let linesWritten = 0;
+      let sawSyslogLine = false;
+      for (const rawLine of output.split(/\r?\n/)) {
+        if (!rawLine || JOURNAL_NOISE_RE.test(rawLine)) {
+          continue;
+        }
+        if (SYSLOG_LINE_RE.test(rawLine)) {
+          sawSyslogLine = true;
+        }
+        linesWritten += 1;
+        await onLine(sanitizeSensitiveText(rawLine));
+      }
+      return { linesWritten, sawSyslogLine };
+    };
+
+    const sudoRes = await runCommand("sudo", ["-n", "journalctl", ...args], {
+      timeoutMs,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    });
+    if (sudoRes.ok) {
+      return { ok: true, ...(await emitOutput(sudoRes.output)) };
+    }
+
+    const directRes = await runCommand("journalctl", args, {
+      timeoutMs,
+      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
+    });
+    if (directRes.ok) {
+      return { ok: true, ...(await emitOutput(directRes.output)) };
+    }
+
+    return {
+      ok: false,
+      linesWritten: 0,
+      sawSyslogLine: false,
+      error: `sudo: ${sudoRes.error ?? "failed"}; direct: ${directRes.error ?? "failed"}`,
+    };
+  };
+}
 
 function defaultReadFileSync(filePath: string): string | null {
   try {
@@ -331,11 +577,6 @@ async function defaultListDir(dirPath: string): Promise<string[]> {
   } catch {
     return [];
   }
-}
-
-function formatSection(title: string, body: string): string {
-  const bar = "=".repeat(80);
-  return `${bar}\n${title}\n${bar}\n${body.trim() || "(empty)"}\n`;
 }
 
 function formatSubBlock(label: string, content: string): string {
@@ -435,22 +676,45 @@ async function collectSysClassNetStats(
   return blocks.join("\n");
 }
 
-export async function collectDiagnosticBundle(
+export async function writeDiagnosticLog(
+  writeLine: (line: string) => void | Promise<void>,
   options: CollectDiagnosticBundleOptions = {},
-): Promise<string> {
-  const now = options.now ?? new Date();
+): Promise<void> {
   const runCommand = options.runCommand ?? defaultCommandRunner;
+  const streamJournal =
+    options.streamJournal ??
+    (options.runCommand
+      ? createCommandJournalStreamer(options.runCommand)
+      : defaultJournalStreamRunner);
   const readFile = options.readFile ?? defaultReadFile;
   const listDir = options.listDir ?? defaultListDir;
   const platform = options.platform ?? process.platform;
   const envInfo = options.environmentInfo;
 
-  const sections: string[] = [];
+  // Stream previous boot (bounded) and full current boot in native `journalctl -o short` format
+  // so text journal viewers parse boots, releases, updates, kernel links, and backend logs directly.
+  const prevBoot = await streamJournal(
+    ["-q", "-b", "-1", "-n", PREV_BOOT_MAX_LINES, "--no-pager", "-o", "short"],
+    writeLine,
+    { timeoutMs: JOURNAL_TIMEOUT_MS },
+  );
+  if (prevBoot.sawSyslogLine) {
+    await writeLine("-- Reboot --");
+  }
+
+  const currentBoot = await streamJournal(
+    ["-q", "-b", "0", "--no-pager", "-o", "short"],
+    writeLine,
+    { timeoutMs: JOURNAL_TIMEOUT_MS },
+  );
+
+  const snapshotNow = options.now ?? new Date();
+  const hostname = options.hostname ?? os.hostname();
 
   const envSummary = {
-    exportedAtIso: now.toISOString(),
-    exportedAtLocal: now.toString(),
-    hostname: os.hostname(),
+    exportedAtIso: snapshotNow.toISOString(),
+    exportedAtLocal: snapshotNow.toString(),
+    hostname,
     platform,
     arch: process.arch,
     nodeVersion: process.version,
@@ -465,19 +729,13 @@ export async function collectDiagnosticBundle(
     qitechOsGitUrl: sanitizeGitUrl(envInfo?.qitechOsGitUrl) ?? null,
   };
 
-  const section0Parts = [
+  const controlBody = [
     formatSubBlock("Export & Build Info", JSON.stringify(envSummary, null, 2)),
     formatSubBlock(
       "Live UI EtherCAT & Machine Snapshot",
       sanitizeSensitiveText(options.uiSnapshot ?? "(not provided)"),
     ),
-  ];
-  sections.push(
-    formatSection(
-      "SECTION 0: CONTROL VERSION & LIVE UI SNAPSHOT",
-      section0Parts.join("\n"),
-    ),
-  );
+  ].join("\n");
 
   const [unameOut, lscpuOut, freeOut, uptimeOut, dfOut, lspciOut] =
     await Promise.all([
@@ -501,41 +759,37 @@ export async function collectDiagnosticBundle(
         ),
       ),
     ]);
-  const nixosVersion = nixosVersionRaw ?? "(not available)";
-  const osRelease = osReleaseRaw ?? "(not available)";
-  const procCmdline = procCmdlineRaw ?? "(not available)";
-  const cpusetLines = cpusetEntries.join("\n");
   const bootList = await runJournalctlWithFallback(
     runCommand,
-    ["--list-boots", "-n", BOOT_LIST_MAX_ENTRIES, "--no-pager"],
+    ["-q", "--list-boots", "-n", BOOT_LIST_MAX_ENTRIES, "--no-pager"],
     {
       timeoutMs: DEFAULT_TIMEOUT_MS,
       maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
     },
   );
 
-  const section1Parts = [
+  const hostBody = [
     formatSubBlock("uname -a", unameOut),
-    formatSubBlock("/run/current-system/nixos-version", nixosVersion),
-    formatSubBlock("/etc/os-release", osRelease),
-    formatSubBlock("/proc/cmdline", sanitizeSensitiveText(procCmdline)),
-    formatSubBlock("cgroup cpusets (effective)", cpusetLines),
+    formatSubBlock(
+      "/run/current-system/nixos-version",
+      nixosVersionRaw ?? "(not available)",
+    ),
+    formatSubBlock("/etc/os-release", osReleaseRaw ?? "(not available)"),
+    formatSubBlock(
+      "/proc/cmdline",
+      sanitizeSensitiveText(procCmdlineRaw ?? "(not available)"),
+    ),
+    formatSubBlock("cgroup cpusets (effective)", cpusetEntries.join("\n")),
     formatSubBlock("uptime", uptimeOut),
     formatSubBlock(
-      `journalctl --list-boots -n ${BOOT_LIST_MAX_ENTRIES}`,
+      `journalctl -q --list-boots -n ${BOOT_LIST_MAX_ENTRIES}`,
       sanitizeSensitiveText(bootList),
     ),
     formatSubBlock("free -h", freeOut),
     formatSubBlock("df -h", dfOut),
     formatSubBlock("lscpu", lscpuOut),
     formatSubBlock("lspci -nnk", lspciOut),
-  ];
-  sections.push(
-    formatSection(
-      "SECTION 1: HOST HARDWARE, OS, KERNEL & CPU",
-      section1Parts.join("\n"),
-    ),
-  );
+  ].join("\n");
 
   const ipLinkOut = await runOrDescribe(runCommand, "ip", [
     "-d",
@@ -549,7 +803,6 @@ export async function collectDiagnosticBundle(
       readFile("/proc/interrupts"),
       listDir("/sys/class/net"),
     ]);
-  const procInterrupts = procInterruptsRaw ?? "(not available)";
 
   const nonLoopbackIfaces = sysClassNetEntries.filter((name) => name !== "lo");
   const ethtoolBlocks: string[] = [];
@@ -569,13 +822,14 @@ export async function collectDiagnosticBundle(
   const nicStatsHistory = await runJournalctlWithFallback(
     runCommand,
     [
+      "-q",
       "-t",
       "qitech-nic-stats",
       "-n",
       NIC_STATS_HISTORY_MAX_LINES,
       "--no-pager",
       "-o",
-      "short-iso-precise",
+      "short",
     ],
     {
       timeoutMs: DEFAULT_TIMEOUT_MS,
@@ -583,22 +837,16 @@ export async function collectDiagnosticBundle(
     },
   );
 
-  const section2Parts = [
+  const networkBody = [
     formatSubBlock("ip -d -s -s link", ipLinkOut),
     formatSubBlock("/sys/class/net statistics", sysNetStats),
     ...ethtoolBlocks,
-    formatSubBlock("/proc/interrupts", procInterrupts),
+    formatSubBlock("/proc/interrupts", procInterruptsRaw ?? "(not available)"),
     formatSubBlock(
-      `NIC counter history (journalctl -t qitech-nic-stats -n ${NIC_STATS_HISTORY_MAX_LINES})`,
+      `NIC counter history (journalctl -q -t qitech-nic-stats -n ${NIC_STATS_HISTORY_MAX_LINES})`,
       sanitizeSensitiveText(nicStatsHistory),
     ),
-  ];
-  sections.push(
-    formatSection(
-      "SECTION 2: NETWORK INTERFACES, LINK & NIC ERROR COUNTERS",
-      section2Parts.join("\n"),
-    ),
-  );
+  ].join("\n");
 
   const [svcStatus, svcShow, svcEnv] = await Promise.all([
     runOrDescribe(runCommand, "sudo", [
@@ -608,6 +856,8 @@ export async function collectDiagnosticBundle(
       "qitech-control-server",
       "--no-pager",
       "-l",
+      "-n",
+      "0",
     ]),
     runOrDescribe(runCommand, "sudo", [
       "-n",
@@ -620,7 +870,7 @@ export async function collectDiagnosticBundle(
     runOrDescribe(runCommand, "sudo", ["-n", "systemctl", "show-environment"]),
   ]);
 
-  const section3Parts = [
+  const serviceParts = [
     formatSubBlock(
       "systemctl status qitech-control-server",
       sanitizeSensitiveText(svcStatus),
@@ -631,109 +881,85 @@ export async function collectDiagnosticBundle(
     ),
     formatSubBlock("systemctl show-environment", sanitizeSensitiveText(svcEnv)),
   ];
-  sections.push(
-    formatSection(
-      "SECTION 3: SERVICE STATUS & ENVIRONMENT (qitech-control-server)",
-      section3Parts.join("\n"),
-    ),
-  );
+  if (!currentBoot.ok) {
+    serviceParts.push(
+      formatSubBlock(
+        "journalctl -b 0 stream error",
+        sanitizeSensitiveText(
+          `${currentBoot.error ?? "unknown error"} (linesWritten=${currentBoot.linesWritten})`,
+        ),
+      ),
+    );
+  }
+  if (!prevBoot.ok && prevBoot.linesWritten > 0) {
+    serviceParts.push(
+      formatSubBlock(
+        "journalctl -b -1 stream error",
+        sanitizeSensitiveText(
+          `${prevBoot.error ?? "unknown error"} (linesWritten=${prevBoot.linesWritten})`,
+        ),
+      ),
+    );
+  }
 
-  const kernelLogs = await runJournalctlWithFallback(
-    runCommand,
+  const entries: Array<[string, string, string]> = [
     [
-      "_TRANSPORT=kernel",
-      "-n",
-      JOURNAL_MAX_LINES,
-      "--no-pager",
-      "-o",
-      "short-iso-precise",
+      "control-snapshot",
+      "Export & build info and live UI EtherCAT snapshot",
+      controlBody,
     ],
-    {
-      timeoutMs: JOURNAL_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-    },
-  );
-  sections.push(
-    formatSection(
-      `SECTION 4: KERNEL LOGS ACROSS BOOTS (journalctl _TRANSPORT=kernel -n ${JOURNAL_MAX_LINES})`,
-      sanitizeSensitiveText(kernelLogs),
-    ),
-  );
-
-  const backendLogs = await runJournalctlWithFallback(
-    runCommand,
+    ["host-info", "Host hardware, OS, kernel, cpuset, and boot list", hostBody],
     [
-      "-u",
-      "qitech-control-server",
-      "-n",
-      JOURNAL_MAX_LINES,
-      "--no-pager",
-      "-o",
-      "short-iso-precise",
+      "network-info",
+      "Network interfaces, ethtool, interrupts, and NIC counter history",
+      networkBody,
     ],
-    {
-      timeoutMs: JOURNAL_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-    },
-  );
-  sections.push(
-    formatSection(
-      `SECTION 5: FULL BACKEND SERVICE LOGS ACROSS BOOTS (journalctl -u qitech-control-server -n ${JOURNAL_MAX_LINES})`,
-      sanitizeSensitiveText(backendLogs),
-    ),
-  );
-
-  const prevBootBackendLogs = await runJournalctlWithFallback(
-    runCommand,
     [
-      "-u",
-      "qitech-control-server",
-      "-b",
-      "-1",
-      "-n",
-      PREV_BOOT_BACKEND_LINES,
-      "--no-pager",
-      "-o",
-      "short-iso-precise",
+      "service-info",
+      "qitech-control-server status and environment",
+      serviceParts.join("\n"),
     ],
-    {
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-    },
-  );
-  const prevBootKernelLogs = await runJournalctlWithFallback(
-    runCommand,
-    [
-      "-k",
-      "-b",
-      "-1",
-      "-n",
-      PREV_BOOT_KERNEL_LINES,
-      "--no-pager",
-      "-o",
-      "short-iso-precise",
-    ],
-    {
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      maxBufferBytes: DEFAULT_MAX_BUFFER_BYTES,
-    },
-  );
-  const section6Parts = [
-    formatSubBlock(
-      `journalctl -u qitech-control-server -b -1 -n ${PREV_BOOT_BACKEND_LINES}`,
-      sanitizeSensitiveText(prevBootBackendLogs),
-    ),
-    formatSubBlock(
-      `journalctl -k -b -1 -n ${PREV_BOOT_KERNEL_LINES}`,
-      sanitizeSensitiveText(prevBootKernelLogs),
-    ),
   ];
-  sections.push(
-    formatSection(
-      "SECTION 6: PREVIOUS BOOT LOGS TAIL (-b -1)",
-      section6Parts.join("\n"),
-    ),
-  );
 
-  return sections.join("\n");
+  for (const [tag, summary, body] of entries) {
+    await writeLine(
+      formatDiagnosticSyslogEntry(snapshotNow, hostname, tag, summary, body),
+    );
+  }
+}
+
+export async function collectDiagnosticBundle(
+  options: CollectDiagnosticBundleOptions = {},
+): Promise<string> {
+  const lines: string[] = [];
+  await writeDiagnosticLog((line) => {
+    lines.push(line);
+  }, options);
+  return `${lines.join("\n")}\n`;
+}
+
+export async function exportDiagnosticLogToFile(
+  filePath: string,
+  options: CollectDiagnosticBundleOptions = {},
+): Promise<void> {
+  const handle = await fs.promises.open(filePath, "w");
+  let chunk = "";
+  const flush = async () => {
+    if (!chunk) return;
+    await handle.write(chunk, null, "utf8");
+    chunk = "";
+  };
+
+  try {
+    await writeDiagnosticLog(async (line) => {
+      chunk += `${line}\n`;
+      if (chunk.length >= FILE_FLUSH_CHUNK_CHARS) {
+        await flush();
+      }
+    }, options);
+    await flush();
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }

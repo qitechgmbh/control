@@ -1,10 +1,22 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { describe, expect, it } from "vitest";
 import {
   collectDiagnosticBundle,
+  exportDiagnosticLogToFile,
+  formatDiagnosticSyslogEntry,
+  formatSyslogTimestamp,
   resolvePreferredExportPath,
   sanitizeGitUrl,
   sanitizeSensitiveText,
 } from "@/helpers/ipc/troubleshoot/diagnostic-bundle";
+
+// Exact regexes used by QiTech Log Viewer to detect and parse `journalctl -o short` text exports.
+const VIEWER_SYSLOG_LINE_RE =
+  /^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d):(\d\d):(\d\d) (\S+) (.+?)(?:\[(\d+)\])?: (.*)$/;
+const VIEWER_BOOT_SEP_RE = /^-- (Boot [0-9a-f]+|Reboot) --$/;
+const VIEWER_EXPLANATION_PREFIX = "░░";
 
 describe("diagnostic-bundle", () => {
   const resolveWithMounts = (
@@ -29,9 +41,7 @@ describe("diagnostic-bundle", () => {
         ["QITECH_USB"],
         "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
       ),
-    ).toBe(
-      "/run/media/qitech/QITECH_USB/qitech_diagnostics_2026-12-02_14-30-00.log",
-    );
+    ).toBe("/run/media/qitech/QITECH_USB/journal_2026-12-02_14-30-00.log");
 
     // Stale directory under /run/media/qitech not backed by /proc/mounts must be rejected.
     expect(
@@ -39,7 +49,7 @@ describe("diagnostic-bundle", () => {
         ["STALE_DIR"],
         "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n",
       ),
-    ).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
+    ).toBe("journal_2026-12-02_14-30-00.log");
 
     // Non-writable mount falls back to bare filename.
     expect(
@@ -48,7 +58,7 @@ describe("diagnostic-bundle", () => {
         "/dev/sda1 /run/media/qitech/QITECH_USB vfat rw,nosuid,nodev 0 0\n",
         false,
       ),
-    ).toBe("qitech_diagnostics_2026-12-02_14-30-00.log");
+    ).toBe("journal_2026-12-02_14-30-00.log");
 
     // Non-empty USB stick mounted directly at /media/<label> must still be detected.
     expect(
@@ -64,7 +74,7 @@ describe("diagnostic-bundle", () => {
         accessSync: () => {},
         readProcMounts: () => "/dev/sdb1 /media/USB_STICK vfat rw 0 0\n",
       }),
-    ).toBe("/media/USB_STICK/qitech_diagnostics_2026-12-02_14-30-00.log");
+    ).toBe("/media/USB_STICK/journal_2026-12-02_14-30-00.log");
   });
 
   it("sanitizes credentials in git URLs, env lines, and systemctl show Environment=", () => {
@@ -160,16 +170,50 @@ describe("diagnostic-bundle", () => {
     },
   );
 
-  it("survives command failures, queries cross-boot journals with sudo fallback, and redacts secrets", async () => {
+  it("formats syslog timestamps and indents embedded syslog-like body lines", () => {
+    expect(formatSyslogTimestamp(new Date(2026, 11, 2, 4, 5, 9))).toBe(
+      "Dec  2 04:05:09",
+    );
+    const entry = formatDiagnosticSyslogEntry(
+      new Date(2026, 11, 2, 4, 5, 9),
+      "nixos extra",
+      "service-info",
+      "summary\nline2",
+      [
+        "Dec  2 04:00:00 nixos kernel: should not start a new entry",
+        "-- Reboot --",
+        "░░ subject: should not become explanation",
+        "SECRET_TOKEN=hide_me",
+        "",
+      ].join("\n"),
+    );
+
+    const lines = entry.split("\n");
+    expect(VIEWER_SYSLOG_LINE_RE.test(lines[0])).toBe(true);
+    expect(lines[0]).toBe(
+      "Dec  2 04:05:09 nixos qitech-diagnostics[0]: [service-info] summary line2",
+    );
+    for (const continuation of lines.slice(1)) {
+      expect(continuation.startsWith("  ")).toBe(true);
+      expect(VIEWER_SYSLOG_LINE_RE.test(continuation)).toBe(false);
+      expect(VIEWER_BOOT_SEP_RE.test(continuation)).toBe(false);
+      expect(continuation.startsWith(VIEWER_EXPLANATION_PREFIX)).toBe(false);
+    }
+    expect(entry).toContain("SECRET_TOKEN=<REDACTED>");
+    expect(entry).not.toContain("hide_me");
+  });
+
+  it("streams multi-boot journalctl -o short with sudo fallback, appends diagnostic entries, and redacts secrets", async () => {
     const journalCalls: string[][] = [];
 
     const bundle = await collectDiagnosticBundle({
-      now: new Date("2026-12-02T10:00:00.000Z"),
+      now: new Date(2026, 11, 2, 10, 0, 0),
+      hostname: "nixos",
       platform: "linux",
       uiSnapshot: JSON.stringify({ ethercatState: { State: "Op" } }),
       environmentInfo: {
         qitechOs: true,
-        qitechOsGitAbbreviation: "test-ethercat-robustness",
+        qitechOsGitAbbreviation: "feat/ethercat-robustness-staging",
         qitechOsGitCommit: "abcdef123456",
         qitechOsGitUrl: "https://token@github.com/qitechgmbh/control.git",
       },
@@ -189,64 +233,104 @@ describe("diagnostic-bundle", () => {
         // Simulate sudo -n journalctl failing and falling back to direct journalctl.
         if (command === "journalctl") {
           journalCalls.push(args);
+          if (args.includes("-b") && args.includes("-1")) {
+            return {
+              ok: true,
+              output: [
+                "-- No entries --",
+                "Dec  2 08:00:00 nixos kernel: Linux version 6.12.10",
+                "Dec  2 08:00:05 nixos qitech-control-server[100]: 2026-12-02T07:00:05.000Z INFO prev boot",
+              ].join("\n"),
+            };
+          }
+          if (args.includes("-b") && args.includes("0")) {
+            return {
+              ok: true,
+              output: [
+                "Dec  2 09:00:00 nixos kernel: Linux version 6.12.10",
+                "Dec  2 09:05:00 nixos qitech-control-server[200]: 2026-12-02T08:05:00.000Z WARN GITHUB_TOKEN=ghp_streamsecret123456",
+              ].join("\n"),
+            };
+          }
           if (args.includes("-t") && args.includes("qitech-nic-stats")) {
             return {
               ok: true,
               output:
-                "2026-12-02T09:55:00+0000 [nic-stats] enp2s0: rx_crc_errors=3 API_KEY=nicsecret",
+                "Dec  2 09:55:00 nixos qitech-nic-stats[300]: [nic-stats] enp2s0: rx_crc_errors=3 API_KEY=nicsecret",
             };
           }
-          return { ok: true, output: `ok:${args.join(" ")}` };
+          if (args.includes("--list-boots")) {
+            return { ok: true, output: "-1 aaa\n 0 bbb" };
+          }
         }
         return { ok: false, output: "", error: "ENOENT" };
       },
     });
 
+    const lines = bundle.trimEnd().split("\n");
+    // QiTech Log Viewer checks the first 5 lines for standard `journalctl -o short` format.
+    expect(lines.slice(0, 5).some((l) => VIEWER_SYSLOG_LINE_RE.test(l))).toBe(
+      true,
+    );
+    expect(bundle).not.toContain("SECTION 0");
+    expect(bundle).not.toContain("-- No entries --");
+
+    const prevIdx = lines.findIndex((l) => l.includes("prev boot"));
+    const sepIdx = lines.indexOf("-- Reboot --");
+    const currIdx = lines.findIndex(
+      (l) => l.includes("Linux version 6.12.10") && lines.indexOf(l) > sepIdx,
+    );
+    expect(prevIdx).toBeGreaterThanOrEqual(0);
+    expect(sepIdx).toBeGreaterThan(prevIdx);
+    expect(currIdx).toBeGreaterThan(sepIdx);
+
+    // Every appended diagnostic snapshot must be a valid qitech-diagnostics[0] header.
+    const diagHeaders = lines.filter((l) =>
+      l.includes("qitech-diagnostics[0]: ["),
+    );
+    expect(diagHeaders).toHaveLength(4);
+    for (const tag of [
+      "[control-snapshot]",
+      "[host-info]",
+      "[network-info]",
+      "[service-info]",
+    ]) {
+      expect(diagHeaders.some((h) => h.includes(tag))).toBe(true);
+    }
+    for (const header of diagHeaders) {
+      expect(VIEWER_SYSLOG_LINE_RE.test(header)).toBe(true);
+    }
+
+    // Secrets redacted in both streamed journal lines and appended snapshot bodies.
     expect(bundle).toContain("https://github.com/qitechgmbh/control.git");
     expect(bundle).not.toContain("token@");
+    expect(bundle).toContain("GITHUB_TOKEN=<REDACTED>");
+    expect(bundle).not.toContain("ghp_streamsecret123456");
     expect(bundle).toContain("SECRET_TOKEN=<REDACTED>");
     expect(bundle).not.toContain("leakme");
     expect(bundle).toContain("rx_crc_errors=3 API_KEY=<REDACTED>");
     expect(bundle).not.toContain("nicsecret");
-    expect(bundle).toContain("--- ethtool enp2s0 ---");
-    expect(bundle).toContain("SECTION 4: KERNEL LOGS ACROSS BOOTS");
-    expect(bundle).toContain(
-      "SECTION 5: FULL BACKEND SERVICE LOGS ACROSS BOOTS",
-    );
-    expect(bundle).toContain("SECTION 6: PREVIOUS BOOT LOGS TAIL (-b -1)");
+    expect(bundle).toContain("  --- ethtool enp2s0 ---");
 
-    // journalctl -k implies the current boot, so section 4 must match on the transport.
+    // Verify exact journalctl flags: bounded `-b -1`, unbounded `-b 0`, `-q`, `-o short`.
     expect(
       journalCalls.some(
         (a) =>
-          a.includes("_TRANSPORT=kernel") &&
-          !a.includes("-k") &&
-          !a.includes("-b"),
-      ),
-    ).toBe(true);
-    expect(
-      journalCalls.some(
-        (a) =>
-          a.includes("-u") &&
-          a.includes("qitech-control-server") &&
-          !a.includes("-b"),
-      ),
-    ).toBe(true);
-
-    // Section 6 must still explicitly preserve -b -1 tails for both backend and kernel,
-    // plus boot list and persisted NIC counter history.
-    expect(
-      journalCalls.some(
-        (a) =>
-          a.includes("-u") &&
-          a.includes("qitech-control-server") &&
+          a.includes("-q") &&
           a.includes("-b") &&
-          a.includes("-1"),
+          a.includes("-1") &&
+          a.includes("-n") &&
+          a.includes("short"),
       ),
     ).toBe(true);
     expect(
       journalCalls.some(
-        (a) => a.includes("-k") && a.includes("-b") && a.includes("-1"),
+        (a) =>
+          a.includes("-q") &&
+          a.includes("-b") &&
+          a.includes("0") &&
+          !a.includes("-n") &&
+          a.includes("short"),
       ),
     ).toBe(true);
     expect(journalCalls.some((a) => a.includes("--list-boots"))).toBe(true);
@@ -257,24 +341,54 @@ describe("diagnostic-bundle", () => {
     ).toBe(true);
   });
 
-  it("awaits async readFile and listDir providers cleanly", async () => {
-    const bundle = await collectDiagnosticBundle({
-      now: new Date("2026-12-02T10:00:00.000Z"),
-      platform: "linux",
-      listDir: async (dir) => (dir === "/sys/class/net" ? ["lo", "eth0"] : []),
-      readFile: async (filePath) => {
-        if (filePath === "/run/current-system/nixos-version") {
-          return "26.11.test";
-        }
-        if (filePath === "/sys/class/net/eth0/operstate") {
-          return "up";
-        }
-        return null;
-      },
-      runCommand: async () => ({ ok: true, output: "ok" }),
-    });
+  it("omits -- Reboot -- when -b -1 has no entries and writes cleanly to disk", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qitech-diag-test-"));
+    const outFile = path.join(tmpDir, "journal_2026-12-02_10-00-00.log");
+    try {
+      await exportDiagnosticLogToFile(outFile, {
+        now: new Date(2026, 11, 2, 10, 0, 0),
+        hostname: "nixos",
+        platform: "linux",
+        listDir: async (dir) =>
+          dir === "/sys/class/net" ? ["lo", "eth0"] : [],
+        readFile: async (filePath) => {
+          if (filePath === "/run/current-system/nixos-version") {
+            return "26.11.test";
+          }
+          if (filePath === "/sys/class/net/eth0/operstate") {
+            return "up";
+          }
+          return null;
+        },
+        streamJournal: async (args, onLine) => {
+          if (args.includes("-1")) {
+            return {
+              ok: false,
+              linesWritten: 0,
+              sawSyslogLine: false,
+              error: "Data from the specified boot (-1) is not available",
+            };
+          }
+          await onLine(
+            sanitizeSensitiveText(
+              "Dec  2 09:59:00 nixos qitech-control-server[1]: 2026-12-02T08:59:00Z INFO ready API_KEY=disksecret",
+            ),
+          );
+          return { ok: true, linesWritten: 1, sawSyslogLine: true };
+        },
+        runCommand: async () => ({ ok: true, output: "ok" }),
+      });
 
-    expect(bundle).toContain("26.11.test");
-    expect(bundle).toContain("eth0: operstate=up");
+      const written = fs.readFileSync(outFile, "utf8");
+      expect(written).not.toContain("-- Reboot --");
+      expect(written).not.toContain("journalctl -b -1 stream error");
+      expect(written).toContain("  26.11.test");
+      expect(written).toContain("  eth0: operstate=up");
+      expect(written).toContain("API_KEY=<REDACTED>");
+      expect(written).not.toContain("disksecret");
+      expect(VIEWER_SYSLOG_LINE_RE.test(written.split("\n")[0])).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
