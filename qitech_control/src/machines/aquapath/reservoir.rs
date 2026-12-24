@@ -109,8 +109,8 @@ impl Reservoir {
         self.controller.min_temperature()
     }
 
-    pub fn max_temperature(&self) -> ThermodynamicTemperature {
-        self.controller.max_temperature()
+    pub fn max_target_temperature(&self) -> ThermodynamicTemperature {
+        self.controller.max_target_temperature()
     }
 
     pub fn enter_auto(&mut self) {
@@ -141,7 +141,10 @@ impl Reservoir {
     // --- applying config written from outside ---
 
     pub fn apply_target_temperature(&mut self, min_settable: f64) {
-        let max_settable = self.controller.max_temperature().get::<degree_celsius>();
+        let max_settable = self
+            .controller
+            .max_target_temperature()
+            .get::<degree_celsius>();
         let target = self
             .config
             .target_temperature

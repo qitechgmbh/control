@@ -9,6 +9,8 @@ pub struct PidController {
     ki: f64,
     /// Derivative gain
     kd: f64,
+    /// Largest error the integral sees
+    integral_error_limit: f64,
     // State
     /// Proportional error
     ep: f64,
@@ -26,11 +28,19 @@ impl PidController {
             kp,
             ki,
             kd,
+            integral_error_limit: f64::INFINITY,
             ep: 0.0,
             ei: 0.0,
             ed: 0.0,
             last: None,
         }
+    }
+
+    /// Lets the integral grow as if the error never exceeded `limit`, so it cannot
+    /// build up during a long approach to the setpoint.
+    pub const fn with_integral_error_limit(mut self, limit: f64) -> Self {
+        self.integral_error_limit = limit;
+        self
     }
 
     pub const fn configure(&mut self, ki: f64, kp: f64, kd: f64) {
@@ -78,7 +88,8 @@ impl PidController {
 
                 // Calculate errors
                 let ep = error;
-                let ei = ep.mul_add(dt, self.ei);
+                let limit = self.integral_error_limit;
+                let ei = ep.clamp(-limit, limit).mul_add(dt, self.ei);
                 let ed = (ep - self.ep) / dt;
 
                 // Calculate signal
@@ -144,6 +155,16 @@ mod tests {
     /// easy to reason about.
     fn integrator() -> (PidController, Instant) {
         (PidController::new(0.0, 1.0, 0.0), Instant::now())
+    }
+
+    #[test]
+    fn integral_error_limit_slows_the_integral_only() {
+        let mut pid = PidController::new(1.0, 1.0, 0.0).with_integral_error_limit(2.0);
+        let start = Instant::now();
+        pid.update(10.0, start);
+        // Proportional part sees the full error, the integral only 2.0 for one second.
+        let signal = pid.update(10.0, start + Duration::from_secs(1));
+        assert!((signal - 12.0).abs() < 1e-9);
     }
 
     #[test]
