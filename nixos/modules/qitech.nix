@@ -136,6 +136,9 @@ in
       # up the machines.
       after = [ "network.target" ];
 
+      # Keep retrying failed bring-ups; the default 5/10s start limit trips with RestartSec = 2s.
+      unitConfig.StartLimitIntervalSec = 0;
+
       serviceConfig = {
         Type = "simple";
         Slice = "rt.slice";
@@ -146,7 +149,7 @@ in
         ExecStart = "${cfg.package}/bin/qitech_control";
         ExecStopPost = "-${config.systemd.package}/bin/systemd-cat -t qitech-nic-stats ${nicStatsScript}";
         Restart = "always";
-        RestartSec = "10s";
+        RestartSec = "2s";
         # The machines run in this process: under memory pressure kill anything else first
         OOMScoreAdjust = -900;
 
