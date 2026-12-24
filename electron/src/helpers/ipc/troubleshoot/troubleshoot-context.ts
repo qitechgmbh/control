@@ -14,7 +14,8 @@ export function exposeTroubleshootContext() {
     restartBackend: () => ipcRenderer.invoke(TROUBLESHOOT_RESTART_BACKEND),
     restartBackendIntoPreop: () =>
       ipcRenderer.invoke(TROUBLESHOOT_RESTART_BACKEND_INTO_PREOP),
-    exportLogs: () => ipcRenderer.invoke(TROUBLESHOOT_EXPORT_LOGS),
+    exportLogs: (uiSnapshot?: string) =>
+      ipcRenderer.invoke(TROUBLESHOOT_EXPORT_LOGS, uiSnapshot),
     getEthercatEnabled: () =>
       ipcRenderer.invoke(TROUBLESHOOT_GET_ETHERCAT_ENABLED),
     setEthercatEnabled: (enabled: boolean) =>

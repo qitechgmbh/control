@@ -1,5 +1,5 @@
-import { ipcMain, dialog } from "electron";
-import { spawn, exec, ChildProcess } from "child_process";
+import { BrowserWindow, ipcMain, dialog } from "electron";
+import { spawn, exec } from "child_process";
 import {
   TROUBLESHOOT_REBOOT_HMI,
   TROUBLESHOOT_RESTART_BACKEND,
@@ -10,14 +10,16 @@ import {
 } from "./troubleshoot-channels";
 import { getRemovableVolumeRoot } from "../export/removable-media";
 import { SaveFileResult } from "../export/export-channels";
+import { environmentInfo } from "../environment/environment-listeners";
+import {
+  exportDiagnosticLogToFile,
+  resolvePreferredExportPath,
+} from "./diagnostic-bundle";
 
-import fs from "fs";
-import path from "path";
-
-export function addTroubleshootEventListeners() {
+export function addTroubleshootEventListeners(mainWindow: BrowserWindow) {
   ipcMain.handle(TROUBLESHOOT_REBOOT_HMI, async () => {
     try {
-      spawn("sudo", ["reboot"], { shell: true });
+      spawn("sudo", ["-n", "reboot"], { shell: false, stdio: "ignore" });
       return { success: true };
     } catch (error) {
       console.error("Failed to reboot HMI:", error);
@@ -33,11 +35,12 @@ export function addTroubleshootEventListeners() {
       const process = spawn(
         "sudo",
         [
+          "-n",
           "bash",
           "-c",
           "systemctl set-environment QITECH_MODE=preop && systemctl restart qitech-control-server",
         ],
-        { shell: false },
+        { shell: false, stdio: "ignore" },
       );
 
       return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -66,11 +69,12 @@ export function addTroubleshootEventListeners() {
       const process = spawn(
         "sudo",
         [
+          "-n",
           "bash",
           "-c",
           "systemctl unset-environment QITECH_MODE && systemctl restart qitech-control-server",
         ],
-        { shell: false },
+        { shell: false, stdio: "ignore" },
       );
 
       return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -120,11 +124,12 @@ export function addTroubleshootEventListeners() {
         const process = spawn(
           "sudo",
           [
+            "-n",
             "bash",
             "-c",
             `systemctl set-environment ETHERCAT_ENABLED=${value} && systemctl restart qitech-control-server`,
           ],
-          { shell: false },
+          { shell: false, stdio: "ignore" },
         );
 
         return new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -149,52 +154,41 @@ export function addTroubleshootEventListeners() {
     },
   );
 
-  ipcMain.handle(TROUBLESHOOT_EXPORT_LOGS, async () => {
-    try {
-      const now = new Date();
-      const datePart = now.toISOString().split("T")[0]; // YYYY-MM-DD
-      const timePart = now.toTimeString().split(" ")[0].replace(/:/g, "-"); // HH-mm-ss
-      const fileName = `journal_${datePart}_${timePart}.log`;
+  ipcMain.handle(
+    TROUBLESHOOT_EXPORT_LOGS,
+    async (_event, uiSnapshot?: string): Promise<SaveFileResult> => {
+      try {
+        const defaultPath = resolvePreferredExportPath(new Date());
 
-      // 1. Open a Save Dialog so the user can choose the location
-      const { canceled, filePath } = await dialog.showSaveDialog({
-        title: "Export System Logs",
-        defaultPath: fileName,
-        filters: [{ name: "Log Files", extensions: ["log"] }],
-      });
-
-      if (canceled || !filePath) {
-        return { success: false, error: "Export cancelled by user" };
-      }
-
-      // Wrap the exec in a typed Promise to match the backend restart pattern
-      return await new Promise<SaveFileResult>((resolve) => {
-        // Note: journalctl -xb usually requires sudo or journal group membership
-        exec(`journalctl -xb > "${filePath}"`, (error, stdout, stderr) => {
-          if (error) {
-            console.error("Exec error:", error);
-            resolve({
-              success: false,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return;
-          }
-
-          const mountPath = getRemovableVolumeRoot(filePath);
-          resolve({
-            success: true,
-            filePath,
-            isRemovable: mountPath !== null,
-            mountPath: mountPath ?? undefined,
-          });
+        const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+          title: "Export System Logs",
+          defaultPath,
+          filters: [{ name: "Log Files", extensions: ["log"] }],
         });
-      });
-    } catch (error) {
-      console.error("Failed to export logs: ", error);
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-  });
+
+        if (canceled || !filePath) {
+          return { success: false, error: "Export cancelled by user" };
+        }
+
+        await exportDiagnosticLogToFile(filePath, {
+          uiSnapshot,
+          environmentInfo,
+        });
+
+        const mountPath = getRemovableVolumeRoot(filePath);
+        return {
+          success: true,
+          filePath,
+          isRemovable: mountPath !== null,
+          mountPath: mountPath ?? undefined,
+        };
+      } catch (error) {
+        console.error("Failed to export logs: ", error);
+        return {
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  );
 }
