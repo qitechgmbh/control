@@ -1,12 +1,13 @@
 import React from "react";
 import { renderUnitSymbol, getUnitIcon, type Unit } from "@/control/units";
-import { Icon } from "@/components/icons/Icon";
+import { Icon, type IconName } from "@/components/icons/Icon";
 import { TouchButton } from "@/components/touch/TouchButton";
 import { ControlCard } from "@/control/ControlCard";
 import type { SeriesData } from "./types";
 
 type BigGraphHeaderProps = {
   title: string;
+  icon?: IconName;
   unit?: Unit;
   series: SeriesData[];
   /** Line color of each series. */
@@ -34,6 +35,7 @@ function formatValue(
  */
 export function BigGraphHeader({
   title,
+  icon,
   unit,
   series,
   colors,
@@ -49,7 +51,7 @@ export function BigGraphHeader({
     <div className="flex shrink-0 items-center justify-between gap-4 pt-4 pr-5 pb-6 pl-6">
       <div className="mt-1 flex min-w-0 flex-1 items-center gap-4">
         <Icon
-          name={unit ? getUnitIcon(unit) : "lu:TrendingUp"}
+          name={icon ?? (unit ? getUnitIcon(unit) : "lu:TrendingUp")}
           className="size-6 text-gray-600"
         />
         <h2 className="text-2xl leading-none font-bold text-gray-900">

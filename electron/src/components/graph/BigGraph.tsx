@@ -8,6 +8,7 @@ import React, {
 import type { Unit } from "@/control/units";
 import { Icon } from "@/components/icons/Icon";
 import { HISTORY_RETENTION_MS } from "@/lib/history";
+import { cn } from "@/lib/utils";
 import type { DataSeries, GraphConfig, GraphLine, SeriesData } from "./types";
 import type { GraphSync } from "./useGraphSync";
 import { DEFAULT_COLORS } from "./constants";
@@ -26,6 +27,7 @@ export type BigGraphProps = {
   renderValue?: (value: number) => string;
   config: GraphConfig;
   graphId: string;
+  className?: string;
 };
 
 const DEFAULT_SERIES_COLORS = [
@@ -73,6 +75,7 @@ export function BigGraph({
   renderValue,
   config,
   graphId,
+  className,
 }: BigGraphProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GraphEngine | null>(null);
@@ -228,14 +231,19 @@ export function BigGraph({
   }, []);
 
   const displayValues = series.map(
-    (s, index) => cursorValues?.[index] ?? s.newData?.current?.value ?? null,
+    (s, index) =>
+      cursorValues?.[index] ??
+      s.headerValue ??
+      s.newData?.current?.value ??
+      null,
   );
 
   return (
-    <div className="h-[50vh] w-full">
+    <div className={cn("h-[50vh] w-full", className)}>
       <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-gray-200 bg-white shadow">
         <BigGraphHeader
           title={config.title}
+          icon={config.icon}
           unit={unit}
           series={series}
           colors={seriesColors}
