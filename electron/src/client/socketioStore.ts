@@ -8,8 +8,66 @@ import { z } from "zod";
 import { toastError, toastZodError } from "@/components/feedback/Toast";
 import { MachineIdentificationUnique } from "@/machines/types";
 import { FPS_30 } from "@/lib/constants";
-import { mainNamespaceStore } from "./mainNamespace";
+import {
+  clearDisturbanceNoticeIfEthercatDisabled,
+  mainNamespaceStore,
+} from "./mainNamespace";
+import { resolveEthercatDisconnectNotice } from "./ethercatDisconnectNotice";
 import { router } from "@/routes/router";
+import { useUpdateStore } from "@/stores/updateStore";
+
+/**
+ * Returns whether a `/main` Socket.IO disconnect should redirect to Setup -> EtherCat.
+ * Keeps the user on the Update flow while an update is active or an update route is open (#1855),
+ * on Troubleshoot (e.g. during log export), on the setup manual, and on blurred machine pages during unintended disconnects.
+ */
+export function shouldRedirectToEthercatOnMainDisconnect(
+  pathname: string,
+  isUpdating: boolean,
+  isIntentionalPreop = false,
+): boolean {
+  if (isUpdating) {
+    return false;
+  }
+  if (
+    pathname.startsWith("/_sidebar/setup/update") ||
+    pathname.startsWith("/_sidebar/setup/troubleshoot") ||
+    pathname.startsWith("/_sidebar/setup/manual")
+  ) {
+    return false;
+  }
+  if (pathname.startsWith("/_sidebar/machines/") && !isIntentionalPreop) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * A killed backend sends no `Error` event. Without a notice, machine pages would unlock with stale
+ * values as soon as `/main` reconnects, before the bus is back in OP.
+ */
+function resolveNoticeOnBackendLoss() {
+  const {
+    lastEthercatDisconnectError: notice,
+    ethercatState,
+    lastConnectedMachines,
+    isIntentionalPreop,
+  } = mainNamespaceStore.getState();
+  const hasActiveNotice = notice !== null && !notice.recoveredToOp;
+  if (
+    hasActiveNotice ||
+    isIntentionalPreop ||
+    lastConnectedMachines.length === 0 ||
+    ethercatState?.data.State.toLowerCase() !== "op"
+  ) {
+    return notice;
+  }
+  return resolveEthercatDisconnectNotice(notice, {
+    kind: "devices_error",
+    message: "Backend connection lost. Waiting for automatic reconnection.",
+    ts: Date.now(),
+  }).next;
+}
 
 /**
  * Simple buffer-based store updater to limit React re-renders to ~30 FPS
@@ -91,15 +149,13 @@ export class ThrottledStoreUpdater<S> {
   }
 
   /**
-   * Cleanup resources
+   * Cleanup resources without flushing stale buffered state onto a reset/removed store.
    */
   destroy(): void {
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
-    // Final sync before destroy
-    this.syncToStore();
   }
 }
 
@@ -196,6 +252,10 @@ type Namespace<S> = {
   store: StoreApi<S>;
   /** Timeout ID for disconnection */
   disconnectTimeoutId?: NodeJS.Timeout;
+  /** Interval ID for re-polling machine availability before (re)connecting */
+  repollingIntervalId?: NodeJS.Timeout;
+  /** Removes the store-managed listeners from this socket */
+  detachListeners?: () => void;
   /** Throttled store updater for batching state updates */
   throttledUpdater: ThrottledStoreUpdater<S>;
 };
@@ -258,6 +318,7 @@ type SocketioStore = {
       throttledUpdater: ThrottledStoreUpdater<S>,
     ) => EventHandler,
   ) => void;
+  removeNamespace: (namespaceId: NamespaceId) => void;
   incrementNamespace: (namespaceId: NamespaceId) => void;
   decrementNamespace: (namespaceId: NamespaceId) => void;
 };
@@ -301,38 +362,125 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
 
     // create function to reset the store
     // creating a new store and a new event handler
-    const resetStore = (set) => {
+    const resetStore = () => {
+      let previousUpdater: ThrottledStoreUpdater<unknown> | undefined;
       set(
         produce((state: SocketioStore) => {
+          const entry = state.namespaces[namespace_path];
+          if (!entry || entry.socket !== socket) {
+            return;
+          }
+          previousUpdater = entry.throttledUpdater;
           const store = createStore();
           const throttledUpdater = new ThrottledStoreUpdater(store);
           const eventHandler = createEventHandler(store, throttledUpdater);
-          state.namespaces[namespace_path].store = store;
-          state.namespaces[namespace_path].handler = eventHandler;
-          state.namespaces[namespace_path].throttledUpdater = throttledUpdater;
+          entry.store = store;
+          entry.handler = eventHandler;
+          entry.throttledUpdater = throttledUpdater;
+        }),
+      );
+      previousUpdater?.destroy();
+    };
+
+    const clearRepolling = () => {
+      const current = get().namespaces[namespace_path];
+      if (
+        !current ||
+        current.socket !== socket ||
+        !current.repollingIntervalId
+      ) {
+        return;
+      }
+      clearInterval(current.repollingIntervalId);
+      set(
+        produce((state: SocketioStore) => {
+          const entry = state.namespaces[namespace_path];
+          if (entry?.socket === socket) {
+            entry.repollingIntervalId = undefined;
+          }
         }),
       );
     };
 
-    // add handlers
-    socket.on("connect", () => {
+    const scheduleMachineConnect = () => {
+      if (namespaceId.type !== "machine") {
+        return;
+      }
+      const current = get().namespaces[namespace_path];
+      if (!current || current.socket !== socket) {
+        return;
+      }
+      if (current.repollingIntervalId) {
+        clearInterval(current.repollingIntervalId);
+      }
+      const serial = namespaceId.machine_identification_unique.serial;
+      const intervalId = setInterval(() => {
+        const activeNs = get().namespaces[namespace_path];
+        if (!activeNs || activeNs.socket !== socket) {
+          clearInterval(intervalId);
+          return;
+        }
+        const mainState = mainNamespaceStore.getState();
+        const machineExists = mainState.machines?.data?.machines.some(
+          (m) => m.machine_identification_unique.serial === serial,
+        );
+        if (machineExists && !socket.connected) {
+          clearInterval(intervalId);
+          set(
+            produce((state: SocketioStore) => {
+              const entry = state.namespaces[namespace_path];
+              if (
+                entry?.socket === socket &&
+                entry.repollingIntervalId === intervalId
+              ) {
+                entry.repollingIntervalId = undefined;
+              }
+            }),
+          );
+          socket.connect();
+        }
+      }, 500);
+      set(
+        produce((state: SocketioStore) => {
+          const entry = state.namespaces[namespace_path];
+          if (entry?.socket === socket) {
+            entry.repollingIntervalId = intervalId;
+          } else {
+            clearInterval(intervalId);
+          }
+        }),
+      );
+    };
+
+    const onConnect = () => {
+      if (get().namespaces[namespace_path]?.socket !== socket) {
+        return;
+      }
       console.log(`Connected to ${namespace_path}`);
-      resetStore(set);
+      clearRepolling();
+      resetStore();
       if (namespace_path === "/main") {
         set(
           produce((s: SocketioStore) => {
             s.backendConnected = true;
           }),
         );
+        void clearDisturbanceNoticeIfEthercatDisabled();
       }
-    });
-    socket.on("disconnect", (reason) => {
+    };
+
+    const onDisconnect = (reason: string) => {
+      if (get().namespaces[namespace_path]?.socket !== socket) {
+        return;
+      }
       console.debug(`Disconnected from ${namespace_path}: ${reason}`);
-      resetStore(set);
       if (namespace_path === "/main") {
+        resetStore();
         mainNamespaceStore.setState({
+          lastEthercatDisconnectError: resolveNoticeOnBackendLoss(),
           ethercatDevices: null,
           ethercatState: null,
+          ethercatFramesLost: null,
           machines: null,
           ethercatInterfaceDiscovery: null,
         });
@@ -344,30 +492,55 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
         for (const [path, ns] of Object.entries(get().namespaces)) {
           if (path !== "/main") ns.socket.disconnect();
         }
-        router.navigate({ to: "/_sidebar/setup/ethercat" });
+        const currentPathname = router.state?.location?.pathname ?? "";
+        const isUpdating = useUpdateStore.getState().isUpdating;
+        const isIntentionalPreop =
+          mainNamespaceStore.getState().isIntentionalPreop;
+        if (
+          shouldRedirectToEthercatOnMainDisconnect(
+            currentPathname,
+            isUpdating,
+            isIntentionalPreop,
+          )
+        ) {
+          router.navigate({ to: "/_sidebar/setup/ethercat" });
+        }
+        if (reason === "io server disconnect") {
+          socket.connect();
+        }
       } else if (namespaceId.type === "machine") {
-        const serial = namespaceId.machine_identification_unique.serial;
-        const repollingInterval = setInterval(() => {
-          const mainState = mainNamespaceStore.getState();
-          const machineExists = mainState.machines?.data?.machines.some(
-            (m) => m.machine_identification_unique.serial === serial,
-          );
-          if (machineExists && !socket.connected) {
-            socket.connect();
-            clearInterval(repollingInterval);
-          }
-        }, 500);
+        get().namespaces[namespace_path]?.throttledUpdater.destroy();
+        scheduleMachineConnect();
+      } else {
+        resetStore();
       }
-    });
-    socket.on("event", (event: unknown) => {
+    };
+
+    const onEvent = (event: unknown) => {
+      const activeNs = get().namespaces[namespace_path];
+      if (!activeNs || activeNs.socket !== socket) {
+        return;
+      }
       const event_parsed = eventSchema(z.any()).safeParse(event);
       if (!event_parsed.success) {
         toastZodError(event_parsed.error, "Invalid event");
         return;
       } // handle the event
-      get().namespaces[namespace_path].handler(event_parsed.data);
-    });
-    // store the namespace initally
+      activeNs.handler(event_parsed.data);
+    };
+
+    // add handlers
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("event", onEvent);
+
+    const detachListeners = () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("event", onEvent);
+    };
+
+    // store the namespace initially
     set(
       produce((state: SocketioStore) => {
         const store = createStore();
@@ -380,29 +553,40 @@ export const useSocketioStore = create<SocketioStore>()((set, get) => ({
           store,
           throttledUpdater,
           disconnectTimeoutId: undefined,
+          repollingIntervalId: undefined,
+          detachListeners,
         };
       }),
     );
 
     if (namespace_path !== "/main") {
-      const intervalId = setInterval(() => {
-        const mainState = mainNamespaceStore.getState();
-        const machineExists =
-          namespaceId.type === "machine" &&
-          mainState.machines?.data?.machines.some(
-            (m) =>
-              m.machine_identification_unique.serial ===
-              namespaceId.machine_identification_unique.serial,
-          );
-        //console.log(machineExists);
-        if (machineExists && !socket.connected) {
-          socket.connect();
-          clearInterval(intervalId); // stop polling
-        }
-      }, 500);
+      scheduleMachineConnect();
     } else {
       socket.connect();
     }
+  },
+  removeNamespace: (namespaceId: NamespaceId) => {
+    const namespace_path = serializeNamespaceId(namespaceId);
+    const existing = get().namespaces[namespace_path];
+    if (!existing) {
+      return;
+    }
+    if (existing.repollingIntervalId) {
+      clearInterval(existing.repollingIntervalId);
+    }
+    if (existing.disconnectTimeoutId) {
+      clearTimeout(existing.disconnectTimeoutId);
+    }
+    set(
+      produce((state: SocketioStore) => {
+        if (state.namespaces[namespace_path]?.socket === existing.socket) {
+          delete state.namespaces[namespace_path];
+        }
+      }),
+    );
+    existing.detachListeners?.();
+    existing.socket.disconnect();
+    existing.throttledUpdater.destroy();
   },
   incrementNamespace: (namespaceId: NamespaceId) => {
     const namespace_path = serializeNamespaceId(namespaceId);
@@ -534,6 +718,11 @@ export function createNamespaceHookImplementation<S>({
       getNamespace,
     } = useSocketioStore();
 
+    const namespacePath = serializeNamespaceId(namespaceId);
+    const namespaceExists = useSocketioStore((s) =>
+      Boolean(s.namespaces[namespacePath]),
+    );
+
     // namespace initialization/incrementation/decrementation
     useEffect(() => {
       if (!hasNamespace(namespaceId)) {
@@ -544,7 +733,7 @@ export function createNamespaceHookImplementation<S>({
       return () => {
         decrementNamespace(namespaceId);
       };
-    }, [namespaceId]);
+    }, [namespaceId, namespaceExists]);
 
     // sync store
     const initalState = useMemo(() => createStore().getState(), [createStore]);
