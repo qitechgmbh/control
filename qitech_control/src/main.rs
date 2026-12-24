@@ -318,8 +318,8 @@ fn ecat_config(stay_preop: bool, ecat_env: &EthercatEnvConfig) -> EtherCATConfig
         realtime_optimizations: None,
         dc_config,
         wkc_mismatch_threshold: 5,
-        // ~1 ms per cycle: 10 s was too short for cold boots where some SubDevices reach OP late.
-        op_ramp_grace_cycles: 30000,
+        // ~1 ms per cycle: 15 s covers ~9 s cold boots without stalling for 30 s on a stuck terminal.
+        op_ramp_grace_cycles: 15000,
         max_consecutive_tx_rx_failures: ecat_env.max_consecutive_failures,
         max_consecutive_failure_duration: Some(Duration::from_millis(
             ecat_env.max_failure_duration_ms,
@@ -599,7 +599,7 @@ mod tests {
             op_recovery_enabled: true,
         };
         let cfg = super::ecat_config(false, &defaults);
-        assert_eq!(cfg.master_config.op_ramp_grace_cycles, 30_000);
+        assert_eq!(cfg.master_config.op_ramp_grace_cycles, 15_000);
         assert_eq!(
             cfg.master_config.pdu_timeout,
             std::time::Duration::from_millis(25)

@@ -2451,7 +2451,7 @@ dependencies = [
 [[package]]
 name = "qitech_framework"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_framework?rev=64751c5c30a6f9b4e31b4b4c0598059a8839dfd0#64751c5c30a6f9b4e31b4b4c0598059a8839dfd0"
+source = "git+https://github.com/qitechgmbh/qitech_framework?rev=77ca95dbcb35c5f2ee43dc096bc6de054212ea9b#77ca95dbcb35c5f2ee43dc096bc6de054212ea9b"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -2480,7 +2480,7 @@ dependencies = [
 [[package]]
 name = "qitech_framework_core"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_framework?rev=64751c5c30a6f9b4e31b4b4c0598059a8839dfd0#64751c5c30a6f9b4e31b4b4c0598059a8839dfd0"
+source = "git+https://github.com/qitechgmbh/qitech_framework?rev=77ca95dbcb35c5f2ee43dc096bc6de054212ea9b#77ca95dbcb35c5f2ee43dc096bc6de054212ea9b"
 dependencies = [
  "bytes",
  "chrono",
@@ -2500,7 +2500,7 @@ dependencies = [
 [[package]]
 name = "qitech_framework_hub"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_framework?rev=64751c5c30a6f9b4e31b4b4c0598059a8839dfd0#64751c5c30a6f9b4e31b4b4c0598059a8839dfd0"
+source = "git+https://github.com/qitechgmbh/qitech_framework?rev=77ca95dbcb35c5f2ee43dc096bc6de054212ea9b#77ca95dbcb35c5f2ee43dc096bc6de054212ea9b"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -2515,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "qitech_framework_macros"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_framework?rev=64751c5c30a6f9b4e31b4b4c0598059a8839dfd0#64751c5c30a6f9b4e31b4b4c0598059a8839dfd0"
+source = "git+https://github.com/qitechgmbh/qitech_framework?rev=77ca95dbcb35c5f2ee43dc096bc6de054212ea9b#77ca95dbcb35c5f2ee43dc096bc6de054212ea9b"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2528,7 +2528,7 @@ dependencies = [
 [[package]]
 name = "qitech_framework_tui"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_framework?rev=64751c5c30a6f9b4e31b4b4c0598059a8839dfd0#64751c5c30a6f9b4e31b4b4c0598059a8839dfd0"
+source = "git+https://github.com/qitechgmbh/qitech_framework?rev=77ca95dbcb35c5f2ee43dc096bc6de054212ea9b#77ca95dbcb35c5f2ee43dc096bc6de054212ea9b"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -2555,7 +2555,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "bitvec",
  "qitech_lib_common",
@@ -2568,7 +2568,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_common"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "libc",
  "thiserror 2.0.20",
@@ -2578,7 +2578,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_ethercat_hal"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "bitvec",
  "core_affinity",
@@ -2601,7 +2601,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_ethercat_hal_derive"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "deluxe",
  "proc-macro2",
@@ -2612,7 +2612,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_ethercat_hal_devices"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "bitvec",
  "qitech_lib_common",
@@ -2626,7 +2626,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_units"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "uom",
 ]
@@ -2634,7 +2634,7 @@ dependencies = [
 [[package]]
 name = "qitech_lib_xtrem"
 version = "0.1.0"
-source = "git+https://github.com/qitechgmbh/qitech_lib?rev=4d04e4e4f96445489afece390a49229f423383ea#4d04e4e4f96445489afece390a49229f423383ea"
+source = "git+https://github.com/qitechgmbh/qitech_lib?rev=58aec151597faee200eba3bd06aba03204c32e10#58aec151597faee200eba3bd06aba03204c32e10"
 dependencies = [
  "qitech_lib_common",
  "qitech_lib_units",
