@@ -34,7 +34,6 @@ use crate::machines::extruder1::PidGainPaths;
 use crate::machines::extruder1::PidGains;
 use crate::machines::extruder1::Regulation;
 use crate::machines::extruder1::mitsubishi_cs80::MitsubishiCS80;
-use crate::machines::extruder1::mitsubishi_cs80::MitsubishiCS80Status;
 use crate::transmission::Transmission;
 use crate::transmission::fixed::FixedTransmission;
 use crate::types::RotationDirection;
@@ -47,7 +46,25 @@ const PRESSURE_PID_GAIN_PATHS: PidGainPaths = PidGainPaths {
     kd: "pid.pressure.kd",
 };
 
-/// The nine inverter status bits, exported as state properties.
+/// Thermal load in percent from which the operator is warned. The inverter raises its own pre-alarm
+/// (TH) at the same level.
+const THERMAL_WARNING_PERCENT: f64 = 85.0;
+
+/// Thermal load in percent below which the warning is cleared again. Lower than the level that raises
+/// it, so the warning does not flicker while the load hovers around that level.
+const THERMAL_WARNING_CLEAR_PERCENT: f64 = 80.0;
+
+/// Whether to warn about a thermal load, given whether the warning is already active.
+fn thermal_warning(active: bool, load_percent: f64) -> bool {
+    let threshold = if active {
+        THERMAL_WARNING_CLEAR_PERCENT
+    } else {
+        THERMAL_WARNING_PERCENT
+    };
+    load_percent >= threshold
+}
+
+/// The nine inverter status bits and what is known about an overload, exported as state properties.
 struct InverterStatusProperties {
     running: StateProperty<bool>,
     forward_running: StateProperty<bool>,
@@ -58,6 +75,10 @@ struct InverterStatusProperties {
     output_frequency_detection: StateProperty<bool>,
     abc_fault: StateProperty<bool>,
     fault_occurence: StateProperty<bool>,
+    fault_code: StateProperty<Option<i64>>,
+    motor_thermal_warning: StateProperty<bool>,
+    inverter_thermal_warning: StateProperty<bool>,
+    motor_current_limit: StateProperty<Option<ElectricCurrent>>,
 }
 
 impl InverterStatusProperties {
@@ -74,10 +95,22 @@ impl InverterStatusProperties {
                 .build()?,
             abc_fault: ctx.state::<bool>("inverter.abc_fault").build()?,
             fault_occurence: ctx.state::<bool>("inverter.fault_occurence").build()?,
+            fault_code: ctx.state::<Option<i64>>("inverter.fault_code").build()?,
+            motor_thermal_warning: ctx
+                .state::<bool>("inverter.motor_thermal_warning")
+                .build()?,
+            inverter_thermal_warning: ctx
+                .state::<bool>("inverter.inverter_thermal_warning")
+                .build()?,
+            motor_current_limit: ctx
+                .state::<Option<ampere>>("inverter.motor_current_limit")
+                .build()?,
         })
     }
 
-    fn update(&mut self, status: MitsubishiCS80Status) {
+    fn update(&mut self, inverter: &MitsubishiCS80) {
+        let status = inverter.status;
+
         self.running.set(status.running);
         self.forward_running.set(status.forward_running);
         self.reverse_running.set(status.reverse_running);
@@ -87,6 +120,16 @@ impl InverterStatusProperties {
         self.output_frequency_detection.set(status.fu);
         self.abc_fault.set(status.abc_);
         self.fault_occurence.set(status.fault_occurence);
+        self.fault_code.set(inverter.fault_code.map(i64::from));
+        self.motor_thermal_warning.set(thermal_warning(
+            self.motor_thermal_warning.get(),
+            inverter.thermal_load.motor,
+        ));
+        self.inverter_thermal_warning.set(thermal_warning(
+            self.inverter_thermal_warning.get(),
+            inverter.thermal_load.inverter,
+        ));
+        self.motor_current_limit.set(inverter.motor_current_limit);
     }
 }
 
@@ -128,6 +171,8 @@ struct MotorMeasurements {
     voltage: Measurement<ElectricPotential>,
     current: Measurement<ElectricCurrent>,
     power: Measurement<Power>,
+    thermal_load: Measurement<f64>,
+    inverter_thermal_load: Measurement<f64>,
 }
 
 impl MotorMeasurements {
@@ -140,6 +185,10 @@ impl MotorMeasurements {
             voltage: ctx.measurement::<volt>("motor.voltage").build()?,
             current: ctx.measurement::<ampere>("motor.current").build()?,
             power: ctx.measurement::<watt>("motor.power").build()?,
+            thermal_load: ctx.measurement::<f64>("motor.thermal_load").build()?,
+            inverter_thermal_load: ctx
+                .measurement::<f64>("motor.inverter_thermal_load")
+                .build()?,
         })
     }
 }
@@ -537,7 +586,6 @@ impl ScrewSpeedController {
 
     fn publish_measurements(&mut self) {
         let status = self.inverter.motor_status;
-        let inverter_status = self.inverter.status;
         let screw_rpm = self.screw_rpm();
         let motor_power = self.get_motor_power();
 
@@ -546,8 +594,14 @@ impl ScrewSpeedController {
         self.motor.voltage.set(status.voltage);
         self.motor.current.set(status.current);
         self.motor.power.set(motor_power);
+        self.motor
+            .thermal_load
+            .set(self.inverter.thermal_load.motor);
+        self.motor
+            .inverter_thermal_load
+            .set(self.inverter.thermal_load.inverter);
 
-        self.inverter_status.update(inverter_status);
+        self.inverter_status.update(&self.inverter);
     }
 
     fn publish_autotune(&mut self) {
@@ -630,5 +684,37 @@ impl ScrewSpeedController {
         }
 
         self.publish_autotune();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How often the warning changes over a series of thermal loads
+    fn changes(loads: &[f64]) -> usize {
+        let mut active = false;
+        loads
+            .iter()
+            .filter(|load| {
+                let previous = active;
+                active = thermal_warning(active, **load);
+                active != previous
+            })
+            .count()
+    }
+
+    #[test]
+    fn thermal_warning_does_not_flicker_around_the_threshold() {
+        assert_eq!(changes(&[84.9, 85.0, 84.9, 85.0, 84.9, 85.0]), 1);
+        assert_eq!(changes(&[85.0, 80.0, 79.9, 80.0, 79.9, 84.9]), 2);
+    }
+
+    #[test]
+    fn thermal_warning_is_raised_at_85_and_cleared_below_80() {
+        assert!(!thermal_warning(false, 84.9));
+        assert!(thermal_warning(false, 85.0));
+        assert!(thermal_warning(true, 80.0));
+        assert!(!thermal_warning(true, 79.9));
     }
 }

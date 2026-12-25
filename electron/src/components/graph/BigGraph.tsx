@@ -154,6 +154,7 @@ export function BigGraph({
         color: line.color || color,
         dash: line.dash,
         width: line.width,
+        label: line.showLabel ? line.label : undefined,
       });
     };
     for (const line of config.lines ?? [])

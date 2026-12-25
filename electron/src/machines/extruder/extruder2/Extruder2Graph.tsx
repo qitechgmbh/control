@@ -228,6 +228,8 @@ export function Extruder2GraphsPage() {
     },
   };
 
+  const motorCurrentLimit = state?.inverter_status_state.motor_current_limit;
+
   const currentConfig: GraphConfig = {
     ...baseConfig,
     title: "Motor Current",
@@ -320,6 +322,20 @@ export function Extruder2GraphsPage() {
               newData: motorCurrent,
               history: "motor.current",
               color: "#3b82f6",
+              lines:
+                typeof motorCurrentLimit === "number"
+                  ? [
+                      {
+                        type: "threshold" as const,
+                        value: motorCurrentLimit,
+                        label: "Motor current limit",
+                        showLabel: true,
+                        color: "#ef4444",
+                        dash: [5, 5],
+                        show: true,
+                      },
+                    ]
+                  : [],
             }}
             config={currentConfig}
             unit="A"

@@ -15,6 +15,7 @@ import {
   getColdZones,
   isBelowTarget,
 } from "../minExtrusionTemperature";
+import { InverterStatus } from "../InverterStatus";
 import { Label } from "@/control/Label";
 import { EditValue } from "@/control/EditValue";
 import { roundToDecimals } from "@/lib/decimal";
@@ -154,25 +155,7 @@ export function Extruder3ControlPage() {
           }
         />
         <ControlCard className="bg-red" title="Screw Drive">
-          {state?.inverter_status_state.overload_warning == true ? (
-            <StatusBadge variant="error">
-              Inverter is overloaded! Please check the extruder and reduce load
-              if necessary.
-            </StatusBadge>
-          ) : state?.inverter_status_state.fault_occurence == true ? (
-            <StatusBadge variant="error">
-              Inverter encountered an error! Press the restart button in Config.
-              If the issue persists, activate the extruder emergency stop to
-              reset the inverter.
-            </StatusBadge>
-          ) : state?.inverter_status_state.running == true &&
-            state.inverter_status_state.fault_occurence == false ? (
-            <StatusBadge variant="success">Running</StatusBadge>
-          ) : null}
-          {state?.inverter_status_state.running == false &&
-            state.inverter_status_state.fault_occurence == false && (
-              <StatusBadge variant="success">Healthy</StatusBadge>
-            )}
+          <InverterStatus status={state?.inverter_status_state} />
 
           <Label label="Regulation">
             <SelectionGroupBoolean
