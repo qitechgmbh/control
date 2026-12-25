@@ -207,8 +207,12 @@ impl Traverse {
                 }
             };
 
+            tracing::info!(?mode, enabled, "Winder traverse mode changed");
             let mut dev = self.device.borrow_mut();
             dev.set_enabled(Self::PORT, enabled);
+            if !enabled && let Err(err) = dev.set_speed(Self::PORT, 0.0) {
+                tracing::warn!(?err, "Failed to zero traverse velocity");
+            }
         }
 
         Ok(())

@@ -129,6 +129,10 @@ impl Reservoir {
         self.controller.set_should_pump(should_pump);
     }
 
+    pub fn is_pump_requested(&self) -> bool {
+        self.controller.should_pump()
+    }
+
     /// Lifts the target to `minimum` if it currently sits below it.
     pub fn raise_target_to(&mut self, minimum: ThermodynamicTemperature) {
         if self.controller.target_temperature().get::<degree_celsius>()
