@@ -59,6 +59,8 @@ export function Winder2SettingPage() {
     selectedMachine,
     isLoading,
     isDisabled,
+    isWinding,
+    isPullerRunning,
   } = useWinder2();
 
   const handleXlModeChange = (enabled: boolean) => {
@@ -205,7 +207,7 @@ export function Winder2SettingPage() {
           <Label label="Rotation Direction">
             <SelectionGroupBoolean
               value={state?.spool_speed_controller_state?.forward}
-              disabled={isDisabled}
+              disabled={isDisabled || isWinding}
               loading={isLoading}
               optionFalse={{
                 children: "Reverse",
@@ -217,6 +219,11 @@ export function Winder2SettingPage() {
               }}
               onChange={(value) => setSpoolForward(value)}
             />
+            {isWinding && (
+              <span className="text-sm text-gray-500">
+                Locked while winding. Stop winding to change it.
+              </span>
+            )}
           </Label>
 
           {state?.spool_speed_controller_state?.regulation_mode ===
@@ -368,7 +375,7 @@ export function Winder2SettingPage() {
           <Label label="Rotation Direction">
             <SelectionGroupBoolean
               value={state?.puller_state?.forward}
-              disabled={isDisabled}
+              disabled={isDisabled || isPullerRunning}
               loading={isLoading}
               optionFalse={{
                 children: "Reverse",
@@ -380,11 +387,16 @@ export function Winder2SettingPage() {
               }}
               onChange={(value) => setPullerForward(value)}
             />
+            {isPullerRunning && (
+              <span className="text-sm text-gray-500">
+                Locked while the puller is running. Stop it to change direction.
+              </span>
+            )}
           </Label>
           <Label label="Gear Ratio">
             <SelectionGroup
               value={state?.puller_state?.gear_ratio}
-              disabled={isDisabled}
+              disabled={isDisabled || isPullerRunning}
               loading={isLoading}
               options={{
                 OneToOne: {
@@ -406,6 +418,11 @@ export function Winder2SettingPage() {
                 )
               }
             />
+            {isPullerRunning && (
+              <span className="text-sm text-gray-500">
+                Locked while the puller is running. Stop it to change the ratio.
+              </span>
+            )}
           </Label>
 
           <Label label="Adaptive Speed (Experimental)">

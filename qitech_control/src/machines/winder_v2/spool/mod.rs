@@ -103,6 +103,14 @@ impl Spool {
                 .borrow_mut()
                 .set_enabled(Self::PORT, dev_enabled);
             self.speed_controller.set_enalbed(sc_enabled);
+
+            // Reversing a winding spool would unwind the filament and slacken the tension arm.
+            match self.mode.get() {
+                Mode::Wind => self
+                    .direction
+                    .forbid_external_write("direction cannot be changed while winding"),
+                Mode::Standby | Mode::Hold => self.direction.allow_external_write(),
+            }
         }
     }
 
