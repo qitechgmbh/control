@@ -112,7 +112,6 @@ impl Controller {
                 .heating_relay_port
                 .map(|port| DwellRelay::new(hardware.relays.clone(), port, now)),
             gains,
-            now,
         );
 
         let cooling = CoolingController::new(
@@ -154,8 +153,9 @@ impl Controller {
         self.config.min_temperature
     }
 
-    pub fn max_temperature(&self) -> ThermodynamicTemperature {
-        self.config.max_temperature
+    /// Highest target that may be set. The hard limit sits above it.
+    pub fn max_target_temperature(&self) -> ThermodynamicTemperature {
+        self.config.max_target_temperature
     }
 
     pub fn heating_tolerance(&self) -> ThermodynamicTemperature {
@@ -227,12 +227,12 @@ impl Controller {
 
     pub fn set_should_pump(&mut self, should_pump: bool) {
         if self.pump.set_requested(should_pump) {
-            self.reset_control(Instant::now(), ControlResetReason::PumpCommandChanged);
+            self.reset_control(ControlResetReason::PumpCommandChanged);
         }
     }
 
     pub fn set_target_temperature(&mut self, temperature: ThermodynamicTemperature) {
-        self.reset_control(Instant::now(), ControlResetReason::TargetTemperatureChanged);
+        self.reset_control(ControlResetReason::TargetTemperatureChanged);
         self.target_temperature = temperature;
     }
 
@@ -242,12 +242,12 @@ impl Controller {
 
     pub fn set_heating_tolerance(&mut self, tolerance: ThermodynamicTemperature) {
         self.heating_tolerance = tolerance;
-        self.reset_control(Instant::now(), ControlResetReason::HeatingToleranceChanged);
+        self.reset_control(ControlResetReason::HeatingToleranceChanged);
     }
 
     pub fn set_cooling_tolerance(&mut self, tolerance: ThermodynamicTemperature) {
         self.cooling_tolerance = tolerance;
-        self.reset_control(Instant::now(), ControlResetReason::CoolingToleranceChanged);
+        self.reset_control(ControlResetReason::CoolingToleranceChanged);
     }
 
     // --- pid tuning ---
@@ -267,19 +267,19 @@ impl Controller {
     pub fn set_pid_kp(&mut self, kp: f64) {
         self.heater
             .configure_pid(self.heater.ki(), kp, self.heater.kd());
-        self.reset_control(Instant::now(), ControlResetReason::PidParametersChanged);
+        self.reset_control(ControlResetReason::PidParametersChanged);
     }
 
     pub fn set_pid_ki(&mut self, ki: f64) {
         self.heater
             .configure_pid(ki, self.heater.kp(), self.heater.kd());
-        self.reset_control(Instant::now(), ControlResetReason::PidParametersChanged);
+        self.reset_control(ControlResetReason::PidParametersChanged);
     }
 
     pub fn set_pid_kd(&mut self, kd: f64) {
         self.heater
             .configure_pid(self.heater.ki(), self.heater.kp(), kd);
-        self.reset_control(Instant::now(), ControlResetReason::PidParametersChanged);
+        self.reset_control(ControlResetReason::PidParametersChanged);
     }
 
     // --- thermal safety timing ---
@@ -337,7 +337,7 @@ impl Controller {
         let heater_recently_active = self.heater.was_recently_active(now, &self.config);
         let outcome = self.pump.update(now, &self.config, heater_recently_active);
         if outcome.control_reset {
-            self.reset_control(now, ControlResetReason::PumpCommandChanged);
+            self.reset_control(ControlResetReason::PumpCommandChanged);
         }
         if outcome.low_flow_trip {
             self.notices.push(ControllerNotice::PumpStoppedLowFlow);
@@ -347,7 +347,6 @@ impl Controller {
         self.enforce_hard_limits(now);
 
         let error = self.error();
-        self.heater.tick(error, now, &self.config);
 
         // Heat may only ever be applied to a loop with proven, settled flow. This is
         // enforced ahead of the demand branch on purpose: losing flow has to cut the
@@ -370,6 +369,19 @@ impl Controller {
     }
 
     fn demand(&self, error: f64) -> Demand {
+        // While regulating, the probe swings around the target with every heater pulse,
+        // so only an average above target may end it. Otherwise the fan would fight the
+        // heater.
+        if self.heater.is_regulating() {
+            let limit = -self.cooling_tolerance.get::<degree_celsius>();
+            let too_warm = error < limit
+                && self
+                    .heater
+                    .window_error()
+                    .is_some_and(|average| average < limit);
+            return if too_warm { Demand::Cool } else { Demand::Heat };
+        }
+
         if error > self.heating_tolerance.get::<degree_celsius>() {
             Demand::Heat
         } else if error < -self.cooling_tolerance.get::<degree_celsius>() {
@@ -379,12 +391,11 @@ impl Controller {
         }
     }
 
-    /// Absolute bounds, independent of demand or permissions.
+    /// Lower bound, independent of demand or permissions. The upper one is part of
+    /// [`Self::may_heat`].
     fn enforce_hard_limits(&mut self, now: Instant) {
         if self.current_temperature < self.config.min_temperature && self.cooling.is_on() {
             self.cooling.force_off(now);
-        } else if self.current_temperature > self.config.max_temperature && self.heater.is_on() {
-            self.heater.force_off(now);
         }
     }
 
@@ -393,10 +404,12 @@ impl Controller {
         self.pump.has_thermal_flow(&self.config) && self.pump.is_delivering()
     }
 
-    /// Permission plus flow that is present *and* has been steady long enough to trust
-    /// the element to it. The single gate on energizing the heater.
+    /// Permission, a temperature below the hard limit, plus flow that is present *and*
+    /// has been steady long enough to trust the element to it. The single gate on
+    /// energizing the heater.
     fn may_heat(&self, now: Instant) -> bool {
         self.heating_allowed
+            && self.current_temperature <= self.config.max_temperature
             && self.cooling_interlock_ok()
             && self.pump.flow_is_settled(now, &self.config)
     }
@@ -406,12 +419,14 @@ impl Controller {
 
         // The interlock already forced the element off for this cycle if it was unsafe.
         if self.may_heat(now) {
-            self.heater.drive(error, now, dt, &self.config);
+            let holding_duty = self.config.holding_duty(self.target_temperature);
+            self.heater
+                .drive(error, holding_duty, now, dt, &self.config);
         }
     }
 
     fn run_cooling(&mut self, now: Instant) {
-        self.heater.request(false, now, &self.config);
+        self.heater.settle(now, &self.config);
 
         if self.cooling.is_allowed() && self.cooling_interlock_ok() {
             let temp_offset = self.current_temperature.get::<degree_celsius>()
@@ -427,8 +442,311 @@ impl Controller {
         self.cooling.request_off(now, &self.config);
     }
 
-    fn reset_control(&mut self, now: Instant, reason: ControlResetReason) {
-        self.heater.reset_control(now);
+    fn reset_control(&mut self, reason: ControlResetReason) {
+        self.heater.reset_control();
         self.notices.push(ControllerNotice::ControlReset(reason));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use qitech_lib::ethercat_hal::DeviceError;
+    use qitech_lib::ethercat_hal::io::analog_input::AnalogInputDevice;
+    use qitech_lib::ethercat_hal::io::analog_input::AnalogInputInput;
+    use qitech_lib::ethercat_hal::io::analog_input::physical::AnalogInputRange;
+    use qitech_lib::ethercat_hal::io::analog_output::AnalogOutputDevice;
+    use qitech_lib::ethercat_hal::io::analog_output::AnalogOutputOutput;
+    use qitech_lib::ethercat_hal::io::digital_output::DigitalOutputDevice;
+    use qitech_lib::units::AngularVelocity;
+    use qitech_lib::units::ElectricCurrent;
+    use qitech_lib::units::ThermodynamicTemperature;
+    use qitech_lib::units::angular_velocity::revolution_per_minute;
+    use qitech_lib::units::electric_current::milliampere;
+    use qitech_lib::units::thermodynamic_temperature::degree_celsius;
+
+    use super::Controller;
+    use super::ControllerConfig;
+    use super::ControllerHardware;
+    use super::PidGains;
+    use crate::machines::aquapath::Aquapath;
+
+    const PUMP: usize = 0;
+    const HEATER: usize = 1;
+    const COOLING: usize = 2;
+    const FLOW: usize = 0;
+    const TEMPERATURE: usize = 1;
+
+    const DT: f64 = 0.1;
+    const AMBIENT: f64 = 20.5;
+
+    #[derive(Default)]
+    struct Relays([bool; 3]);
+
+    impl DigitalOutputDevice for Relays {
+        fn set_output(&mut self, port: usize, value: bool) {
+            self.0[port] = value;
+        }
+        fn get_port_count(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    struct Fan;
+
+    impl AnalogOutputDevice for Fan {
+        fn set_output(&mut self, _port: usize, _value: AnalogOutputOutput) {}
+        fn get_port_count(&self) -> usize {
+            1
+        }
+    }
+
+    /// AS006 probe, holding the flow in l/min and the temperature in °C.
+    struct Probe([f64; 2]);
+
+    impl AnalogInputDevice for Probe {
+        fn get_input(&self, port: usize) -> Result<AnalogInputInput, DeviceError> {
+            let normalized = match port {
+                FLOW => self.0[FLOW] / 0.938 / 16.0,
+                _ => (self.0[TEMPERATURE] + 25.0) / 150.0,
+            };
+            Ok(AnalogInputInput {
+                normalized: normalized as f32,
+                wiring_error: false,
+            })
+        }
+        fn analog_input_range(&self) -> AnalogInputRange {
+            AnalogInputRange::Current {
+                min: ElectricCurrent::new::<milliampere>(4.0),
+                max: ElectricCurrent::new::<milliampere>(20.0),
+                min_raw: 0,
+                max_raw: i16::MAX,
+            }
+        }
+        fn get_port_count(&self) -> usize {
+            2
+        }
+    }
+
+    /// Water loop with the probe right behind the heater: tank -> pump -> heater ->
+    /// probe -> reservoir -> tank. Volume and losses were fitted to a heat-up of a real
+    /// Aquapath.
+    struct Plant {
+        controller: Controller,
+        relays: Rc<RefCell<Relays>>,
+        probe: Rc<RefCell<Probe>>,
+        now: Instant,
+        tank: f64,
+        heat: f64,
+        flow: f64,
+        /// Heater output in W and how far it lifts the outlet above the tank in °C.
+        power: f64,
+        outlet_rise: f64,
+        heater_lag: f64,
+    }
+
+    #[derive(Default)]
+    struct Stats {
+        mean: f64,
+        max: f64,
+        tank_max: f64,
+        switches: usize,
+        shortest_dwell: f64,
+        cooled: bool,
+    }
+
+    impl Plant {
+        fn new(tank: f64, target: f64, power: f64, outlet_rise: f64, heater_lag: f64) -> Self {
+            let relays = Rc::new(RefCell::new(Relays::default()));
+            let probe = Rc::new(RefCell::new(Probe([0.0, tank])));
+            let mut controller = Controller::new(
+                ControllerHardware {
+                    relays: relays.clone(),
+                    fan: Rc::new(RefCell::new(Fan)),
+                    sensor: probe.clone(),
+                    pump_relay_port: PUMP,
+                    heating_relay_port: Some(HEATER),
+                    cooling_relay_port: COOLING,
+                    fan_port: 0,
+                    flow_sensor_port: FLOW,
+                    temperature_sensor_port: TEMPERATURE,
+                },
+                ControllerConfig {
+                    heating_element_power: power,
+                    ..ControllerConfig::default()
+                },
+                PidGains {
+                    kp: Aquapath::<true>::DEFAULT_PID_KP,
+                    ki: Aquapath::<true>::DEFAULT_PID_KI,
+                    kd: Aquapath::<true>::DEFAULT_PID_KD,
+                },
+                ThermodynamicTemperature::new::<degree_celsius>(target),
+                AngularVelocity::new::<revolution_per_minute>(100.0),
+            );
+            controller.allow_cooling();
+            controller.allow_heating();
+            controller.allow_pump();
+            controller.set_should_pump(true);
+            Self {
+                controller,
+                relays,
+                probe,
+                now: Instant::now(),
+                tank,
+                heat: 0.0,
+                flow: 1.4,
+                power,
+                outlet_rise,
+                heater_lag,
+            }
+        }
+
+        fn heater_on(&self) -> bool {
+            self.relays.borrow().0[HEATER]
+        }
+
+        fn step(&mut self) {
+            let on = if self.heater_on() { 1.0 } else { 0.0 };
+            self.heat += (on - self.heat) * DT / self.heater_lag;
+            let losses = 16.1 * (self.tank - AMBIENT);
+            self.tank += (self.heat * self.power - losses) * DT / (15.7 * 4186.0);
+            self.now += Duration::from_secs_f64(DT);
+            self.probe.borrow_mut().0 = [self.flow, self.outlet()];
+            self.controller.update(self.now);
+        }
+
+        fn outlet(&self) -> f64 {
+            self.tank + self.heat * self.outlet_rise
+        }
+
+        fn run(&mut self, minutes: f64) -> Stats {
+            let steps = (minutes * 60.0 / DT) as usize;
+            let mut stats = Stats {
+                shortest_dwell: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+                tank_max: f64::NEG_INFINITY,
+                ..Stats::default()
+            };
+            let mut last_switch = None;
+            for step in 0..steps {
+                let before = self.heater_on();
+                self.step();
+                if before != self.heater_on() {
+                    stats.switches += 1;
+                    if let Some(last) = last_switch.replace(step) {
+                        let dwell = (step - last) as f64 * DT;
+                        stats.shortest_dwell = stats.shortest_dwell.min(dwell);
+                    }
+                }
+                stats.mean += self.outlet() / steps as f64;
+                stats.max = stats.max.max(self.outlet());
+                stats.tank_max = stats.tank_max.max(self.tank);
+                stats.cooled |= self.relays.borrow().0[COOLING];
+            }
+            stats
+        }
+    }
+
+    /// Full power in W, outlet rise in °C and heater lag in s: as measured on a real
+    /// Aquapath, with a 50 % larger and faster rise, and with a stronger heater.
+    const PLANTS: [(f64, f64, f64); 3] =
+        [(700.0, 3.0, 35.0), (700.0, 4.5, 20.0), (1100.0, 4.7, 35.0)];
+
+    #[test]
+    fn holds_the_target_on_average_with_few_relay_switches() {
+        for (power, rise, lag) in PLANTS {
+            for target in [40.0, 60.0, 80.0] {
+                if target == 80.0 && power < 1000.0 {
+                    continue; // out of reach against the losses
+                }
+                let mut plant = Plant::new(target - 15.0, target, power, rise, lag);
+                let warmup = plant.run(180.0);
+                let steady = plant.run(60.0);
+                let case = format!("{power} W, rise {rise}, target {target}");
+
+                assert!(
+                    (steady.mean - target).abs() < 0.2,
+                    "{case}: {}",
+                    steady.mean
+                );
+                assert!(steady.switches <= 120, "{case}: {}", steady.switches);
+                assert!(steady.shortest_dwell > 9.0, "{case}");
+                assert!(
+                    warmup.tank_max < target + 1.0,
+                    "{case}: {}",
+                    warmup.tank_max
+                );
+                assert!(
+                    !warmup.cooled && !steady.cooled,
+                    "{case}: fan fought the heater"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn does_not_sag_when_heating_starts_close_to_the_target() {
+        for target in [40.0, 50.0, 55.0] {
+            let mut plant = Plant::new(target - 1.0, target, 700.0, 3.0, 35.0);
+            plant.run(5.0);
+            for _ in 0..30 {
+                let mean = plant.run(4.0).mean;
+                assert!((mean - target).abs() < 2.5, "target {target}: {mean}");
+            }
+            let steady = plant.run(60.0).mean;
+            assert!((steady - target).abs() < 0.3, "target {target}: {steady}");
+        }
+    }
+
+    #[test]
+    fn heats_continuously_far_below_target() {
+        let mut plant = Plant::new(25.0, 80.0, 700.0, 3.0, 35.0);
+        plant.run(1.0);
+        assert!(plant.heater_on());
+        assert_eq!(plant.run(60.0).switches, 0);
+    }
+
+    #[test]
+    fn flow_loss_cuts_the_heater_at_once() {
+        let mut plant = Plant::new(25.0, 60.0, 700.0, 3.0, 35.0);
+        plant.run(5.0);
+        assert!(plant.heater_on());
+
+        plant.flow = 0.0;
+        plant.step();
+        assert!(!plant.heater_on());
+
+        plant.flow = 1.4;
+        plant.run(0.1);
+        assert!(!plant.heater_on(), "flow has not settled yet");
+        plant.run(0.5);
+        assert!(plant.heater_on());
+    }
+
+    #[test]
+    fn hard_limit_cuts_the_heater_and_keeps_it_off() {
+        let mut plant = Plant::new(55.0, 80.0, 700.0, 3.0, 35.0);
+        plant.run(2.0);
+        assert!(plant.heater_on());
+
+        plant.tank = 86.0;
+        plant.step();
+        assert!(!plant.heater_on());
+        assert_eq!(plant.run(1.0).switches, 0);
+    }
+
+    #[test]
+    fn lowering_the_target_starts_cooling() {
+        let mut plant = Plant::new(50.0, 60.0, 700.0, 3.0, 35.0);
+        plant.run(5.0);
+        plant
+            .controller
+            .set_target_temperature(ThermodynamicTemperature::new::<degree_celsius>(30.0));
+        assert!(plant.run(0.5).cooled);
+        assert!(!plant.heater_on());
     }
 }

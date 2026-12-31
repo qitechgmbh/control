@@ -79,8 +79,8 @@ impl<const LEFT_HEATED: bool> fmt::Display for Aquapath<LEFT_HEATED> {
 }
 
 impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
-    pub const DEFAULT_PID_KP: f64 = 0.16;
-    pub const DEFAULT_PID_KI: f64 = 0.02;
+    pub const DEFAULT_PID_KP: f64 = 0.08;
+    pub const DEFAULT_PID_KI: f64 = 0.00005;
     pub const DEFAULT_PID_KD: f64 = 0.0;
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
@@ -117,14 +117,14 @@ impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
     fn min_settable_temperature(&self) -> ThermodynamicTemperature {
         let ambient = self.ambient_temperature_calibration.get::<degree_celsius>();
         let min = self.left.min_temperature().get::<degree_celsius>();
-        let max = self.left.max_temperature().get::<degree_celsius>();
+        let max = self.left.max_target_temperature().get::<degree_celsius>();
         ThermodynamicTemperature::new::<degree_celsius>(ambient.max(min).min(max))
     }
 
     fn set_ambient_temperature_calibration(&mut self, ambient_temperature: f64) {
         let clamped = ambient_temperature
             .max(self.left.min_temperature().get::<degree_celsius>())
-            .min(self.left.max_temperature().get::<degree_celsius>());
+            .min(self.left.max_target_temperature().get::<degree_celsius>());
         self.ambient_temperature_calibration =
             ThermodynamicTemperature::new::<degree_celsius>(clamped);
 
