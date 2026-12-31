@@ -7,11 +7,19 @@
         ]
       },
       "locked": {
+<<<<<<< HEAD
         "lastModified": 1797631148,
         "narHash": "sha256-cZPEolQTyWfSDkPBiGabnE3dWw7KsWiCX39c8V3HKvk=",
         "owner": "nix-community",
         "repo": "home-manager",
         "rev": "5d530c2d34fbaeb586fa426147423f66966a2048",
+=======
+        "lastModified": 1798379587,
+        "narHash": "sha256-j0uGuRRORJIchOcBw1/06AR+0T2idoqSL1+RKg534Ok=",
+        "owner": "nix-community",
+        "repo": "home-manager",
+        "rev": "c122f642a321c80f75ddc9d0748c347c5c77b03c",
+>>>>>>> f673169 (Build(deps): Bump home-manager from `9119e11` to `c122f64`)
         "type": "github"
       },
       "original": {
