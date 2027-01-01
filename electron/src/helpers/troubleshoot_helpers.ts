@@ -87,9 +87,9 @@ export async function setEthercatEnabled(enabled: boolean): Promise<{
   }
 }
 
-export async function exportLogs(): Promise<SaveFileResult> {
+export async function exportLogs(uiSnapshot?: string): Promise<SaveFileResult> {
   try {
-    return await window.troubleshoot.exportLogs();
+    return await window.troubleshoot.exportLogs(uiSnapshot);
   } catch (error) {
     return {
       success: false,

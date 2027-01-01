@@ -10,6 +10,49 @@ with lib;
 
 let
   cfg = config.services.qitech;
+
+  # Pure-bash sysfs reader without forks. Reading speed/duplex and the statistics still
+  # takes kernel locks and queries the NIC driver, including the EtherCAT NIC.
+  nicStatsScript = pkgs.writeShellScript "qitech-log-nic-stats" ''
+    read_val() {
+      local out="$1" path="$2" v=""
+      if [ -r "$path" ]; then
+        IFS= read -r v < "$path" 2>/dev/null || v="n/a"
+      else
+        v="n/a"
+      fi
+      printf -v "$out" '%s' "''${v:-n/a}"
+    }
+
+    for dev in /sys/class/net/*; do
+      [ -d "$dev" ] || continue
+      iface="''${dev##*/}"
+      [ "$iface" = "lo" ] && continue
+
+      stats="$dev/statistics"
+      read_val operstate "$dev/operstate"
+      read_val carrier "$dev/carrier"
+      read_val carrier_changes "$dev/carrier_changes"
+      read_val speed "$dev/speed"
+      read_val duplex "$dev/duplex"
+      read_val rx_packets "$stats/rx_packets"
+      read_val tx_packets "$stats/tx_packets"
+      read_val rx_errors "$stats/rx_errors"
+      read_val tx_errors "$stats/tx_errors"
+      read_val rx_dropped "$stats/rx_dropped"
+      read_val tx_dropped "$stats/tx_dropped"
+      read_val rx_crc_errors "$stats/rx_crc_errors"
+      read_val rx_frame_errors "$stats/rx_frame_errors"
+      read_val rx_fifo_errors "$stats/rx_fifo_errors"
+      read_val rx_missed_errors "$stats/rx_missed_errors"
+      read_val tx_carrier_errors "$stats/tx_carrier_errors"
+
+      printf '[nic-stats] %s: operstate=%s carrier=%s carrier_changes=%s speed=%s duplex=%s rx_packets=%s tx_packets=%s rx_errors=%s tx_errors=%s rx_dropped=%s tx_dropped=%s rx_crc_errors=%s rx_frame_errors=%s rx_fifo_errors=%s rx_missed_errors=%s tx_carrier_errors=%s\n' \
+        "$iface" "$operstate" "$carrier" "$carrier_changes" "$speed" "$duplex" \
+        "$rx_packets" "$tx_packets" "$rx_errors" "$tx_errors" "$rx_dropped" "$tx_dropped" \
+        "$rx_crc_errors" "$rx_frame_errors" "$rx_fifo_errors" "$rx_missed_errors" "$tx_carrier_errors"
+    done
+  '';
 in
 {
   options.services.qitech = {
@@ -93,6 +136,9 @@ in
       # up the machines.
       after = [ "network.target" ];
 
+      # Keep retrying failed bring-ups; the default 5/10s start limit trips with RestartSec = 2s.
+      unitConfig.StartLimitIntervalSec = 0;
+
       serviceConfig = {
         Type = "simple";
         Slice = "rt.slice";
@@ -101,8 +147,9 @@ in
         # read the whole system journal, which the server copies into ClickHouse
         SupplementaryGroups = [ "systemd-journal" ];
         ExecStart = "${cfg.package}/bin/qitech_control";
+        ExecStopPost = "-${config.systemd.package}/bin/systemd-cat -t qitech-nic-stats ${nicStatsScript}";
         Restart = "always";
-        RestartSec = "10s";
+        RestartSec = "2s";
         # The machines run in this process: under memory pressure kill anything else first
         OOMScoreAdjust = -900;
 
@@ -138,6 +185,34 @@ in
       environment = {
         RUST_BACKTRACE = "full";
         RUST_LOG = "info";
+      };
+    };
+
+    # Periodic low-priority NIC counter snapshots on housekeeping CPUs (system.slice)
+    # so hardware error/carrier counters remain in the persistent journal even after
+    # an abrupt power-off.
+    systemd.services.qitech-nic-stats = {
+      description = "Log NIC statistics snapshot to journal";
+      serviceConfig = {
+        Type = "oneshot";
+        Slice = "system.slice";
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        DynamicUser = true;
+        ExecStart = "${nicStatsScript}";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        SyslogIdentifier = "qitech-nic-stats";
+      };
+    };
+
+    systemd.timers.qitech-nic-stats = {
+      description = "Periodic NIC statistics snapshot to journal";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitActiveSec = "5min";
+        AccuracySec = "30s";
       };
     };
 

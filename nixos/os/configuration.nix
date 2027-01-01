@@ -256,6 +256,7 @@ in
     gnomeExtensions.no-overview
     # Utilities
     git
+    ethtool
     btop
     htop
     wireshark
