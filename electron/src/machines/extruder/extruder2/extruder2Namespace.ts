@@ -128,6 +128,12 @@ export const inverterStatusStateSchema = z.object({
   output_frequency_detection: z.boolean(),
   abc_fault: z.boolean(),
   fault_occurence: z.boolean(),
+  /** Null without a fault, and until the code has been read. */
+  fault_code: z.number().nullable(),
+  motor_thermal_warning: z.boolean(),
+  inverter_thermal_warning: z.boolean(),
+  /** Current in A the motor overload protection is set to, null if unknown or disabled. */
+  motor_current_limit: z.number().nullable(),
 });
 
 /**

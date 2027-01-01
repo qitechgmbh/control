@@ -39,6 +39,8 @@ use crate::transmission::fixed::FixedTransmission;
 /// EtherCAT roles, motor poles, gearing, heater bands and default heating
 /// algorithm of one extruder generation.
 struct Layout {
+    /// Name of the generation in the UI, used in log messages
+    name: &'static str,
     ek1100_role: u16,
     serial_role: u16,
     digital_out_role: u16,
@@ -52,6 +54,7 @@ struct Layout {
 }
 
 const LAYOUT_V1: Layout = Layout {
+    name: "Extruder V2",
     ek1100_role: 0,
     serial_role: 2,
     digital_out_role: 3,
@@ -68,6 +71,7 @@ const LAYOUT_V1: Layout = Layout {
 // The generations are wired with different bands. These were once flattened to
 // the V1 values when the two extruder modules were merged; keep them apart.
 const LAYOUT_V2: Layout = Layout {
+    name: "Extruder V3",
     ek1100_role: 0,
     serial_role: 1,
     digital_out_role: 2,
@@ -165,9 +169,10 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
         let temperature_controller_back = init_zone(Zone::Back, layout.barrel_heater_w)?;
         let temperature_controller_nozzle = init_zone(Zone::Nozzle, layout.nozzle_heater_w)?;
 
+        let machine = format!("{} (serial {})", layout.name, ctx.ident().serial);
         let screw_speed_controller = ScrewSpeedController::init::<VARIANT>(
             ctx,
-            MitsubishiCS80::new(),
+            MitsubishiCS80::new(machine),
             layout.transmission,
             layout.motor_poles,
         )?;

@@ -40,6 +40,8 @@ type ThresholdLine = BaseGraphLine & {
   type: "threshold";
   value: number;
   label?: string;
+  /** Draw the label on the line, for lines whose meaning is not obvious. */
+  showLabel?: boolean;
 };
 
 /** A setpoint drawn as a step line: its history from the database, then the live value. */

@@ -107,6 +107,13 @@ mod tests {
             ),
             ("inverter.abc_fault", ScalarValue::Boolean(false)),
             ("inverter.fault_occurence", ScalarValue::Boolean(false)),
+            ("inverter.fault_code", ScalarValue::Integer(49)),
+            ("inverter.motor_thermal_warning", ScalarValue::Boolean(true)),
+            (
+                "inverter.inverter_thermal_warning",
+                ScalarValue::Boolean(false),
+            ),
+            ("inverter.motor_current_limit", ScalarValue::Float(4.4)),
         ]
     }
 
@@ -117,6 +124,8 @@ mod tests {
             ("motor.voltage", 230.0),
             ("motor.current", 2.0),
             ("motor.power", 460.0),
+            ("motor.thermal_load", 61.0),
+            ("motor.inverter_thermal_load", 37.0),
             ("pressure.value", 55.0),
             ("pressure.autotune_progress", 42.0),
             ("heating.nozzle.temperature", 209.0),
@@ -327,6 +336,10 @@ mod tests {
                     "output_frequency_detection": true,
                     "abc_fault": false,
                     "fault_occurence": false,
+                "fault_code": 49,
+                "motor_thermal_warning": true,
+                "inverter_thermal_warning": false,
+                "motor_current_limit": 4.4,
                 },
                 "pid_settings": {
                     "temperature": {

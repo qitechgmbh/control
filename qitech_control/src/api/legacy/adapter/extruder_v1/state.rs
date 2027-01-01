@@ -72,6 +72,10 @@ pub fn init_state_event(
             "output_frequency_detection": state_bool(instance, "inverter.output_frequency_detection")?,
             "abc_fault": state_bool(instance, "inverter.abc_fault")?,
             "fault_occurence": state_bool(instance, "inverter.fault_occurence")?,
+            "fault_code": state_nullable_integer(instance, "inverter.fault_code")?,
+            "motor_thermal_warning": state_bool(instance, "inverter.motor_thermal_warning")?,
+            "inverter_thermal_warning": state_bool(instance, "inverter.inverter_thermal_warning")?,
+            "motor_current_limit": state_nullable_float(instance, "inverter.motor_current_limit")?,
         },
 
         "pid_settings": {
@@ -232,6 +236,11 @@ fn state_enum(instance: &MachineInstance, path: &str) -> Option<String> {
 /// `None` only ever means "not registered yet".
 fn state_nullable_float(instance: &MachineInstance, path: &str) -> Option<Option<f64>> {
     Some(state_value(instance, path)?.float())
+}
+
+/// Integer counterpart of [`state_nullable_float`].
+fn state_nullable_integer(instance: &MachineInstance, path: &str) -> Option<Option<i64>> {
+    Some(state_value(instance, path)?.integer())
 }
 
 #[cfg(test)]
