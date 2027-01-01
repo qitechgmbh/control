@@ -109,7 +109,7 @@
     "react-dom": "19.2.9",
     "react-hook-form": "^7.57.0",
     "react-markdown": "^10.1.0",
-    "react-virtualized": "^9.22.6",
+    "react-virtualized": "^10.0.2",
     "rehype-raw": "^7.0.0",
     "remark-gfm": "^4.0.1",
     "socket.io-client": "^4.8.4",
