@@ -1,5 +1,10 @@
 import { OutsideCorner } from "@/components/layout/OutsideCorner";
-import { useMachines } from "@/client/useMachines";
+import {
+  useErroredMachines,
+  useLinkLostMachines,
+  useMachines,
+} from "@/client/useMachines";
+import { useSocketioStore } from "@/client/socketioStore";
 import { useOnSubpath } from "@/lib/useOnSubpath";
 import {
   Link,
@@ -11,12 +16,18 @@ import { Fragment, useEffect } from "react";
 import React from "react";
 import { Icon, IconName } from "../icons/Icon";
 import { useMainNamespace } from "@/client/mainNamespace";
+import {
+  isSerialOnlyMachine,
+  useEthercatDisturbanceState,
+} from "@/components/feedback/EthercatDisturbanceBanner";
 
 type SidebarItemContent = {
   link: string;
   activeLink: string;
   icon?: IconName;
   title: string;
+  statusLabel?: string;
+  statusIcon?: IconName;
 };
 
 type SidebarItemProps = SidebarItemContent & {
@@ -29,6 +40,8 @@ export function SidebarItem({
   title,
   isFirst,
   activeLink,
+  statusLabel,
+  statusIcon,
 }: SidebarItemProps) {
   const isActive = useOnSubpath(activeLink);
   return (
@@ -37,12 +50,22 @@ export function SidebarItem({
       className={`relative h-18 w-full ${isActive ? "pl-2" : "px-2"}`}
     >
       <div
-        className={`text-md relative z-10 flex h-full w-full items-center justify-center gap-2 ${
+        className={`text-md relative z-10 flex h-full w-full flex-col items-center justify-center gap-0.5 px-2 ${
           isActive ? "rounded-l-lg bg-white pr-2" : "rounded-lg bg-neutral-100"
         }`}
       >
-        {icon && <Icon name={icon} />}
-        {title}
+        <span className="flex items-center justify-center gap-2">
+          {icon && <Icon name={icon} />}
+          <span>{title}</span>
+        </span>
+        {statusLabel && (
+          <span className="flex items-center gap-1 text-xs font-medium text-red-600">
+            {statusIcon && (
+              <Icon name={statusIcon} className="size-3.5! shrink-0" />
+            )}
+            <span>{statusLabel}</span>
+          </span>
+        )}
       </div>
       {isActive && <OutsideCorner rightTop={!isFirst} rightBottom={true} />}
     </Link>
@@ -63,12 +86,24 @@ export function useSidebarlessWidth() {
 
 export function SidebarLayout() {
   const machines = useMachines();
+  const erroredMachines = useErroredMachines();
+  const linkLostMachines = useLinkLostMachines();
+  const backendConnected = useSocketioStore((s) => s.backendConnected);
   const router = useRouter();
   const routerState = useRouterState();
-  const { machines: machinesEvent } = useMainNamespace();
+  const {
+    machines: machinesEvent,
+    ethercatState,
+    ethercatDevices,
+    ethercatInterfaceDiscovery,
+    isIntentionalPreop,
+  } = useMainNamespace();
+  const { hasOutOfOp, isDisconnectedCause, runtimeLost } =
+    useEthercatDisturbanceState();
   const [contentWidth, setContentWidth] = React.useState<number>(0);
 
-  // Machine connection guard: redirect to setup if selected machine disconnects
+  // Machine connection guard: redirect to setup if selected machine genuinely disappears
+  // while EtherCAT is healthy (never kick the operator off the blurred machine page during an outage).
   useEffect(() => {
     // Wait for machines data to be loaded
     if (!machinesEvent?.data) return;
@@ -104,17 +139,60 @@ export function SidebarLayout() {
     );
 
     if (!machineExists) {
-      router.navigate({ to: "/_sidebar/setup/machines" });
+      if (!isIntentionalPreop && hasOutOfOp) {
+        return;
+      }
+      router.navigate({
+        to: isIntentionalPreop
+          ? "/_sidebar/setup/ethercat"
+          : "/_sidebar/setup/machines",
+      });
     }
-  }, [machines, machinesEvent, routerState.location.pathname, router]);
+  }, [
+    machines,
+    machinesEvent,
+    hasOutOfOp,
+    isIntentionalPreop,
+    routerState.location.pathname,
+    router,
+  ]);
+
+  const sidebarMachines = machines.length > 0 ? machines : linkLostMachines;
+  const machineStatusLabel =
+    !isIntentionalPreop && hasOutOfOp
+      ? isDisconnectedCause
+        ? "Link Lost"
+        : "Out of OP"
+      : undefined;
+  const machineStatusIcon: IconName | undefined = machineStatusLabel
+    ? isDisconnectedCause
+      ? "lu:Unplug"
+      : "lu:TriangleAlert"
+    : undefined;
 
   const items: SidebarItemContent[] = [
-    ...machines.map((machine) => ({
-      link: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}/control`,
-      activeLink: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}`,
-      title: machine.name,
-      icon: machine.icon,
-    })),
+    ...sidebarMachines.map((machine) => {
+      const isAvailable =
+        machines.length > 0 &&
+        !runtimeLost &&
+        isSerialOnlyMachine(machine.slug);
+      return {
+        link: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}/control`,
+        activeLink: `/_sidebar/machines/${machine.slug}/${machine.machine_identification_unique.serial}`,
+        title: machine.name,
+        icon: machine.icon,
+        statusLabel: isAvailable ? undefined : machineStatusLabel,
+        statusIcon: isAvailable ? undefined : machineStatusIcon,
+      };
+    }),
+    ...erroredMachines.map(
+      (machine): SidebarItemContent => ({
+        link: "/_sidebar/setup/machines",
+        activeLink: "/_sidebar/setup/machines",
+        title: `${machine.name} (Error)`,
+        icon: "lu:TriangleAlert",
+      }),
+    ),
     {
       link: "/_sidebar/setup/ethercat",
       activeLink: "/_sidebar/setup",
@@ -122,6 +200,29 @@ export function SidebarLayout() {
       icon: "lu:Settings2",
     },
   ];
+
+  const ethercatStateLower = ethercatState?.data.State.toLowerCase();
+  const isEthercatDiscovering =
+    !isIntentionalPreop &&
+    !machinesEvent?.data &&
+    ethercatInterfaceDiscovery?.data.Discovering === true;
+  const isEthercatInitializing =
+    !isIntentionalPreop &&
+    !machinesEvent?.data &&
+    (ethercatDevices?.data.Initializing === true ||
+      ethercatStateLower === "booting" ||
+      ethercatStateLower === "init" ||
+      ethercatStateLower === "preop" ||
+      ethercatStateLower === "preoppdi" ||
+      ethercatStateLower === "safeop");
+
+  const statusNotice = !backendConnected
+    ? "Reconnecting EtherCAT…"
+    : isEthercatDiscovering
+      ? "Searching for EtherCAT…"
+      : isEthercatInitializing
+        ? "Initializing EtherCAT…"
+        : null;
 
   // width measuring
   const outletRef = React.useRef<HTMLDivElement>(null);
@@ -154,10 +255,15 @@ export function SidebarLayout() {
         </div>
         <div className="flex flex-col gap-2">
           {items.map((item, index) => (
-            <Fragment key={item.link}>
+            <Fragment key={`${item.link}-${item.title}-${index}`}>
               <SidebarItem {...item} isFirst={index === 0} />
             </Fragment>
           ))}
+          {statusNotice && (
+            <div className="mx-2 rounded-lg border border-neutral-300 bg-neutral-100 px-3 py-2 text-center text-xs font-medium text-neutral-600">
+              {statusNotice}
+            </div>
+          )}
         </div>
       </div>
       <div className="ml-48" ref={outletRef}>
