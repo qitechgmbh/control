@@ -177,6 +177,7 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
             temperature_input,
             serial_interface,
             pressure_sensor,
+            ethercat_all_op: ctx.ethercat_all_op(),
 
             screw_speed_controller,
             temperature_controller_front,
@@ -248,10 +249,7 @@ fn init_el6021(
         .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
     drop(d);
 
-    interface
-        .enable_dc_sync0(address)
-        .map_err(|e| BuildError::EtherCATConfigureError(e.to_string()))?;
-
+    // EL6021 is an asynchronous serial terminal and does not support Distributed Clocks.
     Ok(device)
 }
 

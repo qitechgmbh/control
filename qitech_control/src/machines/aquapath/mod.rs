@@ -4,8 +4,10 @@ use qitech_framework::EnumProperty;
 use qitech_framework::MachineIdentification;
 use qitech_framework::machine::ActResult;
 use qitech_framework::machine::ConfigProperty;
+use qitech_framework::machine::EtherCATOperational;
 use qitech_framework::machine::EventEmitter;
 use qitech_framework::machine::MachineDescriptor;
+use qitech_framework::machine::OperationCapability;
 use qitech_framework::machine::StateProperty;
 use qitech_framework::units::ThermodynamicTemperature;
 use qitech_framework::units::thermodynamic_temperature::degree_celsius;
@@ -36,6 +38,26 @@ pub enum AquapathV1Mode {
     Auto,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum OpSafetyAction {
+    None,
+    EnterStandby,
+    StopPumps,
+}
+
+const fn op_safety_action(
+    mode: &AquapathV1Mode,
+    ethercat_all_op: bool,
+    is_pump_requested: bool,
+) -> OpSafetyAction {
+    match mode {
+        _ if ethercat_all_op => OpSafetyAction::None,
+        AquapathV1Mode::Auto => OpSafetyAction::EnterStandby,
+        AquapathV1Mode::Standby if is_pump_requested => OpSafetyAction::StopPumps,
+        AquapathV1Mode::Standby => OpSafetyAction::None,
+    }
+}
+
 impl fmt::Display for AquapathV1Mode {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{self:?}")
@@ -51,6 +73,7 @@ pub struct Aquapath<const LEFT_HEATED: bool> {
     left: Reservoir,
     right: Reservoir,
     notice_event_emitter: EventEmitter<NoticeEvent>,
+    ethercat_all_op: EtherCATOperational,
 }
 
 impl MachineDescriptor for AquapathDualHeated {
@@ -85,6 +108,35 @@ impl<const LEFT_HEATED: bool> Aquapath<LEFT_HEATED> {
 
     fn reservoirs_mut(&mut self) -> [&mut Reservoir; 2] {
         [&mut self.left, &mut self.right]
+    }
+
+    fn require_ethercat_op(&self) -> OperationCapability {
+        if !self.ethercat_all_op.get() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
+        }
+        OperationCapability::Allowed
+    }
+
+    fn enforce_ethercat_op_safety(&mut self) -> ActResult {
+        let is_pump_requested = self.left.is_pump_requested() || self.right.is_pump_requested();
+        match op_safety_action(&self.mode, self.ethercat_all_op.get(), is_pump_requested) {
+            OpSafetyAction::None => Ok(()),
+            OpSafetyAction::EnterStandby => {
+                tracing::warn!(
+                    "EtherCAT subdevice left OP while in Auto mode; switching to Standby"
+                );
+                self.switch_to_standby()
+            }
+            OpSafetyAction::StopPumps => {
+                tracing::warn!(
+                    "EtherCAT subdevice left OP while manual pump requested; stopping pumps"
+                );
+                for reservoir in self.reservoirs_mut() {
+                    reservoir.set_should_pump(false);
+                }
+                Ok(())
+            }
+        }
     }
 
     fn switch_to_standby(&mut self) -> ActResult {
@@ -194,6 +246,33 @@ mod tests {
 
     use super::AquapathDualHeated;
     use super::AquapathSingleHeated;
+    use super::AquapathV1Mode;
+    use super::OpSafetyAction;
+    use super::op_safety_action;
+
+    #[test]
+    fn losing_op_leaves_auto_and_stops_manual_pumps() {
+        for is_pump_requested in [false, true] {
+            assert_eq!(
+                op_safety_action(&AquapathV1Mode::Auto, false, is_pump_requested),
+                OpSafetyAction::EnterStandby
+            );
+            for mode in [AquapathV1Mode::Auto, AquapathV1Mode::Standby] {
+                assert_eq!(
+                    op_safety_action(&mode, true, is_pump_requested),
+                    OpSafetyAction::None
+                );
+            }
+        }
+        assert_eq!(
+            op_safety_action(&AquapathV1Mode::Standby, false, true),
+            OpSafetyAction::StopPumps
+        );
+        assert_eq!(
+            op_safety_action(&AquapathV1Mode::Standby, false, false),
+            OpSafetyAction::None
+        );
+    }
 
     /// Both variants register the same properties and `#[machine_build]` only checks the
     /// dual-heated schema, so the schemas may differ only in `identification`.

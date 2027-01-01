@@ -15,6 +15,7 @@ use qitech_framework::machine::ActResult;
 use qitech_framework::machine::BuildContext;
 use qitech_framework::machine::BuildResult;
 use qitech_framework::machine::ConfigProperty;
+use qitech_framework::machine::EtherCATOperational;
 use qitech_framework::machine::MachineDescriptor;
 use qitech_framework::machine::Measurement;
 use qitech_framework::machine::OperationCapability;
@@ -268,6 +269,7 @@ pub struct Extruder<const VARIANT: usize> {
     temperature_input: Rc<RefCell<dyn TemperatureInputDevice>>,
     serial_interface: Rc<RefCell<dyn SerialInterfaceDevice>>,
     pressure_sensor: Rc<RefCell<dyn AnalogInputDevice>>,
+    pub(super) ethercat_all_op: EtherCATOperational,
 
     // --- components ---
     pub(super) screw_speed_controller: ScrewSpeedController,
@@ -445,8 +447,13 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
         ]
     }
 
-    /// Extrusion is blocked until every heated zone has reached `extrusion.min_temperature`.
+    /// Extrusion is blocked until every heated zone has reached `extrusion.min_temperature`
+    /// and all EtherCAT subdevices are in OP.
     pub fn can_extrude(&self) -> OperationCapability {
+        if !self.ethercat_all_op.get() {
+            return OperationCapability::forbidden("EtherCAT subdevice is not in OP");
+        }
+
         if self.mode.get() == Mode::Extrude {
             return OperationCapability::Allowed;
         }
@@ -476,10 +483,12 @@ impl<const VARIANT: usize> Extruder<VARIANT> {
 
     /// Command entry point for a mode transition.
     pub fn set_mode(&mut self, mode: Mode) -> ActResult {
-        if self.mode.get() == mode {
+        let previous_mode = self.mode.get();
+        if previous_mode == mode {
             return Ok(());
         }
 
+        tracing::info!(from = ?previous_mode, to = ?mode, "Extruder mode changed");
         match mode {
             Mode::Standby => {
                 // Cloned so the relais stay borrowable while `self` is mutated.

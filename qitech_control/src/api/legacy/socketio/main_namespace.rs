@@ -24,62 +24,17 @@ pub struct MainNamespaceManager {
     ecat_interface: Option<EthercatInterfaceDiscoveryEvent>,
     ecat_devices: Option<Vec<legacy::EtherCATDeviceMetadata>>,
     modbus_devices: Option<Vec<legacy::ModbusDeviceMetadata>>,
-    ecat_frames_lost: EthercatFramesLostEvent,
+    ecat_frames_lost: Option<EthercatFramesLostEvent>,
 }
 
 impl MainNamespaceManager {
     pub fn add_socket(&mut self, socket: SocketRef) {
         tracing::info!("Adding new main namespace socket!");
 
-        // --- collect the current state for the new socket ---
-        let mut events = Vec::new();
-
-        if let Some(state) = self.ecat_state {
-            events.push(SocketIOEvent::new(
-                "EthercatStateEvent",
-                EthercatDevicesEvent::State(state.to_string()),
-            ));
-        }
-
-        if let Some(interface) = self.ecat_interface.clone() {
-            events.push(SocketIOEvent::new(
-                "EthercatInterfaceDiscoveryEvent",
-                interface,
-            ));
-        }
-
-        if let Some(devices) = self.ecat_devices.clone() {
-            events.push(SocketIOEvent::new(
-                "EthercatDevicesEvent",
-                EthercatDevicesEvent::Done(EthercatSetupDone { devices }),
-            ));
-        }
-
-        events.push(SocketIOEvent::new(
-            "EthercatFramesLostEvent",
-            self.ecat_frames_lost,
-        ));
-
-        if let Some(devices) = self.modbus_devices.clone() {
-            events.push(SocketIOEvent::new(
-                "ModbusDevicesEvent",
-                ModbusDevicesEvent { devices },
-            ));
-        }
-
-        if !self.machines.is_empty() {
-            events.push(SocketIOEvent::new(
-                "MachinesEvent",
-                MachinesEvent {
-                    machines: self.machines.values().cloned().collect(),
-                },
-            ));
-        }
-
-        // --- send it; a failed send must not drop the socket, or the UI stays connected
-        // without ever getting updates (no machines) until it reconnects ---
-        for event in &events {
-            if let Err(e) = socket.emit("event", event) {
+        // A failed send must not drop the socket, or the UI stays connected
+        // without ever receiving updates until it reconnects.
+        for event in self.initial_socket_events() {
+            if let Err(e) = socket.emit("event", &event) {
                 tracing::error!("Failed to send initial state to new main socket: {e}");
             }
         }
@@ -139,39 +94,68 @@ impl MainNamespaceManager {
         self.modbus_devices = Some(devices);
     }
 
-    /// Returns the new lost frames counter if `report` changed it.
+    /// Returns the updated EtherCAT health snapshot if any counter, carrier state, or subdevice
+    /// OP state changed in `report`.
     pub fn diff_ecat_frames_lost(&self, report: &RuntimeReport) -> Option<EthercatFramesLostEvent> {
         let ecat = &report.ethercat;
+        let prev = self.ecat_frames_lost;
 
-        if ecat.failed_cycles > 0 {
-            // --- the runtime counts consecutive failures across report windows,
-            // so the window peak is the length of the run that is ongoing or just ended ---
-            return Some(EthercatFramesLostEvent {
-                total: ecat.failed_cycles_total,
-                last_consecutive: ecat.max_consecutive_failures,
-                last_failed_at: Some(report.timestamp.timestamp_millis()),
-            });
-        }
+        let runtime_restarted = prev.is_some_and(|p| {
+            ecat.failed_cycles_total < p.total
+                || ecat.frame_losses_total < p.frame_losses_total
+                || ecat.rescued_retries_total < p.rescued_retries_total
+                || ecat.link_drops_total < p.link_drops_total
+        });
 
-        // --- the total is not reset between reports, so a lower value means the runtime restarted ---
-        if ecat.failed_cycles_total < self.ecat_frames_lost.total {
-            return Some(EthercatFramesLostEvent {
-                total: ecat.failed_cycles_total,
-                ..Default::default()
-            });
-        }
+        let new_disturbance = ecat.failed_cycles > 0
+            || ecat.frame_losses_total > prev.map_or(0, |p| p.frame_losses_total)
+            || ecat.rescued_retries_total > prev.map_or(0, |p| p.rescued_retries_total)
+            || ecat.link_drops_total > prev.map_or(0, |p| p.link_drops_total);
 
-        None
+        let last_consecutive = if ecat.failed_cycles > 0 {
+            ecat.max_consecutive_failures
+        } else if runtime_restarted {
+            0
+        } else {
+            prev.map_or(0, |p| p.last_consecutive)
+        };
+
+        let last_failed_at = if new_disturbance {
+            Some(report.timestamp.timestamp_millis())
+        } else if runtime_restarted {
+            None
+        } else {
+            prev.and_then(|p| p.last_failed_at)
+        };
+
+        let next = EthercatFramesLostEvent {
+            total: ecat.failed_cycles_total,
+            last_consecutive,
+            last_failed_at,
+            frame_losses_total: ecat.frame_losses_total,
+            rescued_retries_total: ecat.rescued_retries_total,
+            link_drops_total: ecat.link_drops_total,
+            carrier_down: ecat.carrier_down,
+            all_subdevices_operational: ecat.all_subdevices_operational,
+        };
+
+        if prev != Some(next) { Some(next) } else { None }
     }
 
     pub fn set_ecat_frames_lost(&mut self, frames_lost: EthercatFramesLostEvent) {
-        self.ecat_frames_lost = frames_lost;
+        self.ecat_frames_lost = Some(frames_lost);
         self.broadcast(SocketIOEvent::new("EthercatFramesLostEvent", frames_lost));
     }
 
     pub fn set_ecat_lost(&mut self, reason: &str) {
         self.ecat_devices = None;
         self.ecat_state = Some("lost");
+
+        let mut lost = self.ecat_frames_lost.unwrap_or_default();
+        lost.all_subdevices_operational = false;
+        self.ecat_frames_lost = Some(lost);
+
+        let frames_lost_event = SocketIOEvent::new("EthercatFramesLostEvent", lost);
 
         let devices_event = SocketIOEvent::new(
             "EthercatDevicesEvent",
@@ -184,6 +168,7 @@ impl MainNamespaceManager {
         );
 
         tracing::error!("EtherCAT lost: {reason}");
+        self.broadcast(frames_lost_event);
         self.broadcast(devices_event);
         self.broadcast(state_event);
 
@@ -240,6 +225,55 @@ impl MainNamespaceManager {
         self.broadcast(event);
     }
 
+    fn initial_socket_events(&self) -> Vec<SocketIOEvent> {
+        let mut events = Vec::new();
+
+        // Emit the latest health snapshot before EthercatStateEvent so fresh clients
+        // connecting to an OP bus never observe an intermediate null/non-OP flash.
+        if let Some(frames_lost) = self.ecat_frames_lost {
+            events.push(SocketIOEvent::new("EthercatFramesLostEvent", frames_lost));
+        }
+
+        if let Some(state) = self.ecat_state {
+            events.push(SocketIOEvent::new(
+                "EthercatStateEvent",
+                EthercatDevicesEvent::State(state.to_string()),
+            ));
+        }
+
+        if let Some(interface) = self.ecat_interface.clone() {
+            events.push(SocketIOEvent::new(
+                "EthercatInterfaceDiscoveryEvent",
+                interface,
+            ));
+        }
+
+        if let Some(devices) = self.ecat_devices.clone() {
+            events.push(SocketIOEvent::new(
+                "EthercatDevicesEvent",
+                EthercatDevicesEvent::Done(EthercatSetupDone { devices }),
+            ));
+        }
+
+        if let Some(devices) = self.modbus_devices.clone() {
+            events.push(SocketIOEvent::new(
+                "ModbusDevicesEvent",
+                ModbusDevicesEvent { devices },
+            ));
+        }
+
+        if !self.machines.is_empty() {
+            events.push(SocketIOEvent::new(
+                "MachinesEvent",
+                MachinesEvent {
+                    machines: self.machines.values().cloned().collect(),
+                },
+            ));
+        }
+
+        events
+    }
+
     fn broadcast(&mut self, event: SocketIOEvent) {
         self.sockets.retain(|socket| {
             match socket.emit("event", &event) {
@@ -254,5 +288,125 @@ impl MainNamespaceManager {
                 Err(socketioxide::SendError::Socket(_)) => false,
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_ecat_frames_lost_emits_on_op_transitions_retries_link_drops_and_restarts() {
+        let mut ns = MainNamespaceManager::default();
+        assert!(ns.ecat_frames_lost.is_none());
+
+        let mut report = RuntimeReport::default();
+        report.ethercat.all_subdevices_operational = true;
+        let initial_op = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("first operational report should flip all_subdevices_operational true");
+        assert!(initial_op.all_subdevices_operational);
+        ns.set_ecat_frames_lost(initial_op);
+        assert!(ns.diff_ecat_frames_lost(&report).is_none());
+
+        // Subdevice leaves OP even when failed_cycles == 0 in the current report window.
+        report.ethercat.all_subdevices_operational = false;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit when all_subdevices_operational flips false");
+        assert!(!ev.all_subdevices_operational);
+        assert_eq!(ev.total, 0);
+        ns.set_ecat_frames_lost(ev);
+
+        // Unchanged snapshot does not re-emit.
+        assert!(ns.diff_ecat_frames_lost(&report).is_none());
+
+        // Rescued retry without hard failure emits and updates last_failed_at.
+        report.ethercat.rescued_retries_total = 2;
+        report.ethercat.frame_losses_total = 2;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit on rescued retry");
+        assert_eq!(ev.rescued_retries_total, 2);
+        assert_eq!(ev.frame_losses_total, 2);
+        assert!(ev.last_failed_at.is_some());
+        ns.set_ecat_frames_lost(ev);
+
+        // Link drop with carrier_down emits, then OP & carrier recovery emits.
+        report.ethercat.failed_cycles = 1;
+        report.ethercat.failed_cycles_total = 1;
+        report.ethercat.max_consecutive_failures = 3;
+        report.ethercat.link_drops_total = 1;
+        report.ethercat.carrier_down = true;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit on link drop");
+        assert_eq!(ev.link_drops_total, 1);
+        assert!(ev.carrier_down);
+        assert_eq!(ev.last_consecutive, 3);
+        ns.set_ecat_frames_lost(ev);
+
+        report.ethercat.failed_cycles = 0;
+        report.ethercat.max_consecutive_failures = 0;
+        report.ethercat.carrier_down = false;
+        report.ethercat.all_subdevices_operational = true;
+        let ev = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("should emit when link and OP recover");
+        assert!(!ev.carrier_down);
+        assert!(ev.all_subdevices_operational);
+        assert_eq!(ev.last_consecutive, 3);
+        ns.set_ecat_frames_lost(ev);
+
+        // Runtime restart resets cumulative totals and clears last_consecutive/last_failed_at.
+        let mut fresh = RuntimeReport::default();
+        fresh.ethercat.all_subdevices_operational = true;
+        let ev = ns
+            .diff_ecat_frames_lost(&fresh)
+            .expect("should emit on runtime restart");
+        assert_eq!(ev.total, 0);
+        assert_eq!(ev.frame_losses_total, 0);
+        assert_eq!(ev.link_drops_total, 0);
+        assert_eq!(ev.last_consecutive, 0);
+        assert_eq!(ev.last_failed_at, None);
+        assert!(ev.all_subdevices_operational);
+        ns.set_ecat_frames_lost(ev);
+
+        // Fatal runtime loss marks all_subdevices_operational false.
+        ns.set_ecat_lost("bus lost");
+        assert!(
+            ns.ecat_frames_lost
+                .is_some_and(|snapshot| !snapshot.all_subdevices_operational)
+        );
+    }
+
+    #[test]
+    fn initial_socket_events_omit_frames_lost_before_first_report_and_emit_it_before_state() {
+        let mut ns = MainNamespaceManager::default();
+        ns.set_ecat_state(EtherCATStatus::Op);
+
+        let before_report_names: Vec<&'static str> = ns
+            .initial_socket_events()
+            .into_iter()
+            .map(|event| event.name)
+            .collect();
+        assert_eq!(before_report_names, vec!["EthercatStateEvent"]);
+
+        let mut report = RuntimeReport::default();
+        report.ethercat.all_subdevices_operational = true;
+        let snapshot = ns
+            .diff_ecat_frames_lost(&report)
+            .expect("first report produces initial health snapshot");
+        ns.set_ecat_frames_lost(snapshot);
+
+        let after_report_names: Vec<&'static str> = ns
+            .initial_socket_events()
+            .into_iter()
+            .map(|event| event.name)
+            .collect();
+        assert_eq!(
+            after_report_names,
+            vec!["EthercatFramesLostEvent", "EthercatStateEvent"]
+        );
     }
 }

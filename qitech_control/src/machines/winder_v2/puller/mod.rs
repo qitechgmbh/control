@@ -105,7 +105,18 @@ impl Puller {
                 Mode::Hold | Mode::Pull => true,
             };
 
-            self.device.borrow_mut().set_enabled(Self::PORT, enabled);
+            tracing::info!(?mode, enabled, "Winder puller mode changed");
+            let mut dev = self.device.borrow_mut();
+            dev.set_enabled(Self::PORT, enabled);
+            if !enabled {
+                if let Err(err) = self.acceleration_controller.reset(Velocity::ZERO) {
+                    tracing::warn!(?err, "Failed to reset puller acceleration controller");
+                }
+                self.speed.set(Velocity::ZERO);
+                if let Err(err) = dev.set_speed(Self::PORT, 0.0) {
+                    tracing::warn!(?err, "Failed to zero puller velocity");
+                }
+            }
         }
     }
 
